@@ -4,6 +4,10 @@
 
 #include "driver/Uc8179E1001Driver.h"
 
+#ifndef FREEINK_E1001_FAST_FRAMES
+#define FREEINK_E1001_FAST_FRAMES 16
+#endif
+
 // Seeed reTerminal E1001: full refresh, windowed fast refresh, deep sleep and the
 // register-waveform switch, checked against the real driver on a recording bus.
 int main() {
@@ -64,7 +68,7 @@ int main() {
   driver.display(bus, fb.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.luts.size() == 6);
   for (const auto& lut : bus.luts) assert(lut.size() == 42);
-  assert(bus.luts[2][0] == 0x5A && bus.luts[3][0] == 0x84 && bus.luts[2][1] == 16 && "KW/WK drive, 16 frames");
+  assert(bus.luts[2][0] == 0x5A && bus.luts[3][0] == 0x84 && bus.luts[2][1] == FREEINK_E1001_FAST_FRAMES && "KW/WK drive, selected frames");
   uc8179E1001SetFastWaveform(false);
   bus.luts.clear();
   fb[size_t(6) * WB] ^= 0x01;
@@ -88,6 +92,61 @@ int main() {
   driver.displayWindow(bus, fb.data(), nullptr, 0, 0, 8, 8, false);
   assert(bus.refreshes == before + 1 && !bus.partialAtRefresh);
 
-  std::cout << "E1001 UC8179: full, windowed fast, waveform switch and deep sleep passed\n";
+  // Deferred full: start may not wait or sync OLD. The facade can redraw the
+  // live buffer, then supplies a retained snapshot at finish (at a different address).
+  assert(driver.supportsAsyncDisplay());
+  const unsigned waits = bus.refreshWaits;
+  assert(driver.displayStart(bus, fb.data(), nullptr, RefreshMode::Full, false));
+  assert(bus.refreshWaits == waits);
+  const auto snapshot = fb;
+  for (size_t i = 0; i < bytes; ++i) assert(bus.oldPlane[i] == static_cast<uint8_t>(~snapshot[i]));
+  fb[10 * WB + 20] ^= 0xFF;
+  driver.displayFinish(bus, snapshot.data());
+  assert(bus.refreshWaits == waits + 1 && bus.oldPlane == snapshot);
+  const auto commandsAfterFinish = bus.commands.size();
+  driver.displayFinish(bus, snapshot.data());
+  assert(bus.commands.size() == commandsAfterFinish && "finish is a no-op without a pending refresh");
+
+  // The next dirty box is against the frame just shown, not the redrawn live buffer.
+  const unsigned partialWaits = bus.refreshWaits;
+  assert(driver.displayStart(bus, fb.data(), nullptr, RefreshMode::Fast, false));
+  assert(bus.refreshWaits == partialWaits);
+  assert(bus.ptl == std::vector<uint8_t>({0, 160, 0, 167, 0, 10, 0, 10, 1}));
+  assert(bus.oldPlane == snapshot && "OLD must not be written before BUSY completes");
+  const auto partialSnapshot = fb;
+  fb[11 * WB + 21] ^= 0xFF;
+  driver.displayFinish(bus, partialSnapshot.data());
+  assert(bus.refreshWaits == partialWaits + 1);
+  assert(bus.oldPlane == std::vector<uint8_t>({partialSnapshot[10 * WB + 20]}));
+  assert(!bus.partialWindow && "finish must exit partial mode after OLD sync");
+  assert(driver.displayStart(bus, fb.data(), nullptr, RefreshMode::Fast, false));
+  assert(bus.ptl == std::vector<uint8_t>({0, 168, 0, 175, 0, 11, 0, 11, 1}));
+  driver.displayFinish(bus, fb.data());
+  const auto unchangedCommands = bus.commands.size();
+  assert(!driver.displayStart(bus, fb.data(), nullptr, RefreshMode::Fast, false));
+  driver.displayFinish(bus, fb.data());
+  assert(bus.commands.size() == unchangedCommands && "unchanged async update has no pending work");
+
+  // Full power-off is deferred until OLD has been synced; sleep/wake still forces a full.
+  assert(driver.displayStart(bus, fb.data(), nullptr, RefreshMode::Full, true));
+  assert(bus.powered);
+  driver.displayFinish(bus, fb.data());
+  assert(!bus.powered && bus.oldPlane == fb);
+  driver.deepSleep(bus);
+  driver.begin(bus);
+  assert(driver.displayStart(bus, fb.data(), nullptr, RefreshMode::Fast, false));
+  assert(!bus.partialAtRefresh);
+  driver.displayFinish(bus, fb.data());
+
+  // Windowed calls stay blocking; invalid windows do not underflow into huge transfers.
+  const unsigned invalidBefore = bus.refreshes;
+  driver.displayWindow(bus, fb.data(), nullptr, 800, 0, 8, 8, false);
+  driver.displayWindow(bus, fb.data(), nullptr, 0, 0, 0, 8, false);
+  assert(bus.refreshes == invalidBefore);
+  driver.displayWindow(bus, fb.data(), nullptr, 797, 479, 20, 20, false);
+  assert(bus.ptl == std::vector<uint8_t>({3, 24, 3, 31, 1, 223, 1, 223, 1}));
+  assert(bus.oldPlane == std::vector<uint8_t>({fb[bytes - 1]}));
+
+  std::cout << "E1001 UC8179: full, windowed fast, waveform switch, deferred snapshot sync and deep sleep passed\n";
   return 0;
 }

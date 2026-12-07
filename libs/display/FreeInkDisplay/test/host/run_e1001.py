@@ -20,6 +20,9 @@ with tempfile.TemporaryDirectory(prefix="e1001-test-") as directory:
     (root / "Arduino.h").write_text('''#pragma once
 #include <cstdint>
 #include <cstddef>
+inline unsigned long micros() { static unsigned long n=0; return ++n; }
+struct TestSerial { template<class... T> void printf(const char*, T...) {} };
+inline TestSerial Serial;
 ''')
     (root / "BoardConfig.h").write_text('''#pragma once
 #define FREEINK_DRIVER_UC8179_E1001 1
@@ -41,7 +44,7 @@ public:
   std::vector<uint8_t> commands, ptl, lastPayload;
   std::vector<std::vector<uint8_t>> luts;  // payloads of 0x20..0x25, in order
   std::vector<uint8_t> oldPlane, newPlane, oldAtRefresh, newAtRefresh;
-  unsigned refreshes=0, powerOns=0, powerOffs=0, deepSleeps=0, resets=0;
+  unsigned refreshes=0, powerOns=0, powerOffs=0, deepSleeps=0, resets=0, refreshWaits=0;
   bool powered=false, partialWindow=false, partialAtRefresh=false;
   void cmd(uint8_t c) {
     command=c;
@@ -73,7 +76,7 @@ public:
   }
   void reset(int) { ++resets; }
   void waitBusy(const char*) {}
-  void waitRefreshComplete(const char*) {}
+  void waitRefreshComplete(const char*) { ++refreshWaits; }
   struct Txn { EpdBus* b; void writeBytes(const uint8_t* p, uint16_t n) { b->write(p, n); } };
   Txn beginTxn() { return {this}; }
 };
@@ -84,8 +87,10 @@ public:
 #define MALLOC_CAP_SPIRAM 1
 inline void* heap_caps_malloc(size_t n, int) { return malloc(n); }
 """)
-    exe = root / "test_e1001"
-    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
-                    "-Wno-unused-parameter", "-I"+str(root), str(HERE / "test_e1001.cpp"),
-                    str(root / "driver/Uc8179E1001Driver.cpp"), "-o", str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
+    for frames, profile in ((16, 0), (14, 0), (12, 0), (16, 1)):
+        exe = root / f"test_e1001_{frames}_{profile}"
+        subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
+                        "-Wno-unused-parameter", f"-DFREEINK_E1001_FAST_FRAMES={frames}",
+                        f"-DFREEINK_E1001_PROFILE={profile}", "-I"+str(root), str(HERE / "test_e1001.cpp"),
+                        str(root / "driver/Uc8179E1001Driver.cpp"), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)

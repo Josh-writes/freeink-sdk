@@ -38,7 +38,12 @@ constexpr uint8_t TSSET_PARTIAL = 0x6E;
 
 // Register waveform frames per drive phase (about 20 ms each): 16 is about 770 ms per update.
 // Fewer frames are faster but leave more traces (12 already did on a real unit).
-constexpr uint8_t kFastFrames = 16;
+#ifndef FREEINK_E1001_FAST_FRAMES
+#define FREEINK_E1001_FAST_FRAMES 16
+#endif
+constexpr uint8_t kFastFrames = FREEINK_E1001_FAST_FRAMES;
+static_assert(FREEINK_E1001_FAST_FRAMES == 12 || FREEINK_E1001_FAST_FRAMES == 14 || FREEINK_E1001_FAST_FRAMES == 16,
+              "E1001 test waveforms support 12, 14 or 16 frames; default is 16");
 
 bool g_fast = false;         // uc8179E1001SetFastWaveform
 bool g_modeChanged = false;  // the next fast update re-initialises with the other waveform
@@ -77,31 +82,84 @@ class Uc8179E1001Driver : public PanelDriver {
   void requestResync(uint8_t) override { _oldValid = false; }
   void skipInitialResync() override {}
 
-  void display(EpdBus& bus, const uint8_t* fb, const uint8_t*, RefreshMode mode, bool turnOff) override {
-    if (!fb) return;
+  bool supportsAsyncDisplay() const override { return true; }
+
+  void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override {
+    if (displayStart(bus, fb, prev, mode, turnOff)) displayFinish(bus, fb);
+  }
+
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*, RefreshMode mode, bool turnOff) override {
+    if (!fb) return false;
+#if FREEINK_E1001_PROFILE
+    _startedUs = micros();
+#endif
     if (mode == RefreshMode::Fast && _oldValid && _shown) {
-      // Send only the part of the screen that changed; the panel stays powered between updates
-      // (deepSleep and the full refresh power it down).
       uint16_t x, y, w, h;
-      if (!dirtyBox(fb, x, y, w, h)) return;
-      partial(bus, fb, x, y, w, h);
-      remember(fb);
-      return;
+      if (!dirtyBox(fb, x, y, w, h)) return false;
+      partialStart(bus, fb, x, y, w, h);
+      // Preserve the existing partial-update policy: stay powered between updates.
+      _pendingTurnOff = false;
+    } else {
+      fullStart(bus, fb);
+      _pendingTurnOff = turnOff;
     }
-    full(bus, fb);
+    return true;
+  }
+
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override {
+    if (!_pending) return;
+#if FREEINK_E1001_PROFILE
+    const uint32_t waitStartedUs = micros();
+#endif
+    bus.waitRefreshComplete(_pendingPartial ? " e1001_DRF_part" : " e1001_DRF_full");
+#if FREEINK_E1001_PROFILE
+    const uint32_t idleUs = micros();
+#endif
+    if (_pendingPartial) {
+      bus.cmd(CMD_PTOUT);
+      bus.cmd(CMD_PTIN);
+      setWindow(bus, _pendingX, _pendingY, _pendingCols * 8, _pendingH);
+    }
+    // Use the frame re-supplied at finish, never a cached pointer to the live framebuffer.
+    // The facade retains this snapshot while the application draws the next frame.
+    streamRows(bus, CMD_DTM1, fb, _pendingX / 8, _pendingCols, _pendingY, _pendingH, false);
+    if (_pendingPartial) bus.cmd(CMD_PTOUT);
+    _oldValid = true;
+#if FREEINK_E1001_PROFILE
+    const uint32_t syncedUs = micros();
+#endif
     remember(fb);
-    if (turnOff) powerOff(bus);
+    if (_pendingTurnOff) powerOff(bus);
+    _pending = false;
+#if FREEINK_E1001_PROFILE
+    const uint32_t finishedUs = micros();
+    Serial.printf("[E1001] %s waveform=%s frames=%u window=%u,%u,%u,%u "
+                  "setup_us=%u push_us=%u trigger_to_finish_us=%u wait_us=%u sync_us=%u finish_us=%u cycle_us=%u\n",
+                  _pendingPartial ? "partial" : "full", _pendingPartial && _pendingFast ? "register" : "OTP",
+                  _pendingPartial && _pendingFast ? unsigned(kFastFrames) : 0u,
+                  unsigned(_pendingX), unsigned(_pendingY), unsigned(_pendingCols * 8), unsigned(_pendingH),
+                  unsigned(_pushStartedUs - _startedUs), unsigned(_triggeredUs - _pushStartedUs),
+                  unsigned(idleUs - _triggeredUs), unsigned(idleUs - waitStartedUs), unsigned(syncedUs - idleUs),
+                  unsigned(finishedUs - syncedUs), unsigned(finishedUs - _startedUs));
+#endif
   }
 
   void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
                      uint16_t h, bool turnOff) override {
-    if (!fb) return;
+    if (!fb || !w || !h || x >= _w || y >= _h) return;
     if (!_oldValid) {
       display(bus, fb, prev, RefreshMode::Full, turnOff);
       return;
     }
-    partial(bus, fb, x, y, w, h);
-    remember(fb);
+    // Keep the window path blocking, as required by the facade's window API.
+    if (w > _w - x) w = _w - x;
+    if (h > _h - y) h = _h - y;
+#if FREEINK_E1001_PROFILE
+    _startedUs = micros();
+#endif
+    partialStart(bus, fb, x, y, w, h);
+    _pendingTurnOff = false;
+    displayFinish(bus, fb);
   }
 
  private:
@@ -114,6 +172,28 @@ class Uc8179E1001Driver : public PanelDriver {
   bool _oldValid = false;
   bool _shown = false;          // _shadow holds the frame the panel is showing
   uint8_t* _shadow = nullptr;   // copy of the last frame sent, to find what changed
+  bool _pending = false;
+  bool _pendingPartial = false;
+  bool _pendingTurnOff = false;
+  uint16_t _pendingX = 0, _pendingY = 0, _pendingCols = 0, _pendingH = 0;
+#if FREEINK_E1001_PROFILE
+  bool _pendingFast = false;
+  uint32_t _startedUs = 0, _pushStartedUs = 0, _triggeredUs = 0;
+#endif
+
+  void trigger(EpdBus& bus, bool partial, uint16_t x, uint16_t y, uint16_t cols, uint16_t h) {
+    _pendingPartial = partial;
+    _pendingX = x;
+    _pendingY = y;
+    _pendingCols = cols;
+    _pendingH = h;
+    bus.cmd(CMD_DRF);
+    _pending = true;
+#if FREEINK_E1001_PROFILE
+    _pendingFast = g_fast;
+    _triggeredUs = micros();
+#endif
+  }
 
   void remember(const uint8_t* fb) {
     if (!_shadow) {
@@ -257,24 +337,24 @@ class Uc8179E1001Driver : public PanelDriver {
   }
 
   // Flashing refresh: OLD plane = complement of the new frame, so every pixel is driven.
-  void full(EpdBus& bus, const uint8_t* fb) {
+  void fullStart(EpdBus& bus, const uint8_t* fb) {
     powerOff(bus);  // re-init needs the booster off; also drops partial mode
     initCommon(bus);
     powerOn(bus);
+#if FREEINK_E1001_PROFILE
+    _pushStartedUs = micros();
+#endif
     streamRows(bus, CMD_DTM2, fb, 0, _wb, 0, _h, false);
     streamRows(bus, CMD_DTM1, fb, 0, _wb, 0, _h, true);
     bus.cmd(CMD_CCSET);
     bus.data(0x02);
     bus.cmd(CMD_TSSET);
     bus.data(TSSET_FULL);
-    bus.cmd(CMD_DRF);
-    bus.waitRefreshComplete(" e1001_DRF_full");
-    streamRows(bus, CMD_DTM1, fb, 0, _wb, 0, _h, false);  // OLD := shown frame
-    _oldValid = true;
+    trigger(bus, false, 0, 0, _wb, _h);
   }
 
   // Fast update of one window with the built-in or the register waveform (uc8179E1001SetFastWaveform).
-  void partial(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+  void partialStart(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     if (g_modeChanged) {  // the app switched waveform: re-initialise with the new one
       powerOff(bus);
       g_modeChanged = false;
@@ -296,17 +376,13 @@ class Uc8179E1001Driver : public PanelDriver {
     const uint16_t xe = static_cast<uint16_t>((x + w - 1) | 7);
     const uint16_t cols = static_cast<uint16_t>((xe - xs + 1) / 8);
 
+#if FREEINK_E1001_PROFILE
+    _pushStartedUs = micros();
+#endif
     bus.cmd(CMD_PTIN);
     setWindow(bus, xs, y, static_cast<uint16_t>(cols * 8), h);
     streamRows(bus, CMD_DTM2, fb, xs / 8, cols, y, h, false);
-    bus.cmd(CMD_DRF);
-    bus.waitRefreshComplete(" e1001_DRF_part");
-    bus.cmd(CMD_PTOUT);
-
-    bus.cmd(CMD_PTIN);
-    setWindow(bus, xs, y, static_cast<uint16_t>(cols * 8), h);
-    streamRows(bus, CMD_DTM1, fb, xs / 8, cols, y, h, false);  // OLD := shown window
-    bus.cmd(CMD_PTOUT);
+    trigger(bus, true, xs, y, cols, h);
   }
 };
 

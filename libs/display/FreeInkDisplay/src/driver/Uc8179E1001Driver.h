@@ -8,7 +8,12 @@
 // (DTM1 = OLD plane, DTM2 = NEW plane). The register sequence and refresh flow are the
 // ones proven on retail units with a bring-up sketch (full refresh 1.6 s).
 //
-// Single-buffer only: after every refresh the OLD plane is re-synced with the frame that
+// B/W only. supportsAsyncDisplay() opts into the facade's snapshot-backed async path.
+// displayStart loads NEW and fires DRF; displayFinish waits and re-syncs OLD using
+// the supplied snapshot. Direct callers must keep that frame intact until finish.
+// No panel SPI operations may interleave between start and finish.
+//
+// Single-buffer baseline: after every refresh the OLD plane is re-synced with the frame that
 // was just shown, so the next fast refresh diffs against it. No grayscale.
 //
 // BUSY_N: low while busy, high when idle (BusyPolarity::UcIdleHigh).
@@ -26,3 +31,9 @@ PanelDriver& uc8179E1001Driver();
 void uc8179E1001SetFastWaveform(bool fast);
 
 }  // namespace freeink
+
+// Test builds only: -DFREEINK_E1001_FAST_FRAMES=12 or 14 shortens Fast (default 16).
+// Clear remains OTP. These candidates need ghosting and temperature tests.
+// -DFREEINK_E1001_PROFILE=1 logs setup/push, trigger-to-observed-idle, residual wait,
+// OLD-plane sync and finish timings in microseconds. Trigger-to-idle includes any
+// scheduling delay before finish; it is not an optical visibility measurement.
