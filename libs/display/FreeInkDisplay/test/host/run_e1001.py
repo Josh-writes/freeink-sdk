@@ -94,3 +94,26 @@ inline void* heap_caps_malloc(size_t n, int) { return malloc(n); }
                         f"-DFREEINK_E1001_PROFILE={profile}", "-I"+str(root), str(HERE / "test_e1001.cpp"),
                         str(root / "driver/Uc8179E1001Driver.cpp"), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
+
+# Exercise the actual single-buffer facade used by MicroSlate, with the E1001
+# driver selected. Driver-only tests above cannot catch wrong snapshot ownership.
+with tempfile.TemporaryDirectory(prefix="e1001-facade-") as directory:
+    root = Path(directory)
+    for folder in ("src/driver", "src/bus", "include"):
+        (root / folder).mkdir(parents=True, exist_ok=True)
+    for name in ("Uc8179E1001Driver.cpp", "Uc8179E1001Driver.h", "PanelDriver.h"):
+        shutil.copy2(SOURCE / "driver" / name, root / "src/driver" / name)
+    shutil.copy2(SOURCE / "FreeInkDisplay.cpp", root / "src/FreeInkDisplay.cpp")
+    for name in ("FreeInkDisplay.h", "GrayscaleCapabilities.h"):
+        shutil.copy2(SOURCE.parent / "include" / name, root / "include" / name)
+    for name in ("Arduino.h", "BoardConfig.h", "SPI.h", "esp_heap_caps.h", "sdkconfig.h"):
+        shutil.copy2(HERE / "pro_stubs" / name, root / name)
+    shutil.copy2(HERE / "pro_stubs/EpdBus.h", root / "src/bus/EpdBus.h")
+    exe = root / "facade"
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
+                    "-Wno-unused-parameter", "-Wno-unused-variable", "-DARDUINO=1", "-DFREEINK_FB_PSRAM=1",
+                    "-DFREEINK_DRIVER_UC8179_E1001=1", "-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1",
+                    "-I"+str(root), "-I"+str(root / "include"), str(HERE / "test_e1001_facade.cpp"),
+                    str(root / "src/FreeInkDisplay.cpp"), str(root / "src/driver/Uc8179E1001Driver.cpp"),
+                    "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
