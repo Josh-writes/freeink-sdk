@@ -410,7 +410,7 @@ void uc8179E1001SetFastWaveform(bool fast) {
 
 #if FREEINK_E1001_TUNING
 bool uc8179E1001SetFastFrames(uint8_t frames) {
-  if (frames != 12 && frames != 14 && frames != 16) return false;
+  if (frames < 6 || frames > 16 || (frames & 1)) return false;
   if (frames != g_fastFrames) {
     g_fastFrames = frames;
     g_modeChanged = true;  // reload on the next changed frame, never touch SPI during BUSY

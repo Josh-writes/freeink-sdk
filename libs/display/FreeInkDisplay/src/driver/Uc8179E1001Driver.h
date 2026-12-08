@@ -31,7 +31,7 @@ PanelDriver& uc8179E1001Driver();
 void uc8179E1001SetFastWaveform(bool fast);
 #if FREEINK_E1001_TUNING
 // Diagnostic build only: reconfigure the next partial update, without SPI here.
-bool uc8179E1001SetFastFrames(uint8_t frames);  // accepts only 16, 14, 12
+bool uc8179E1001SetFastFrames(uint8_t frames);  // accepts even counts 6..16
 uint8_t uc8179E1001FastFrames();
 #endif
 

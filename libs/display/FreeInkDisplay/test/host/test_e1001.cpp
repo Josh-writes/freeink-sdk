@@ -71,8 +71,10 @@ int main() {
   assert(bus.luts[2][0] == 0x5A && bus.luts[3][0] == 0x84 && bus.luts[2][1] == FREEINK_E1001_FAST_FRAMES && "KW/WK drive, selected frames");
 #if FREEINK_E1001_TUNING
   // Runtime selection does no panel work until the current waveform is finished.
-  assert(!uc8179E1001SetFastFrames(10));
-  for (uint8_t frames : {14, 12, 16}) {
+  assert(!uc8179E1001SetFastFrames(4));
+  assert(!uc8179E1001SetFastFrames(7));
+  assert(!uc8179E1001SetFastFrames(18));
+  for (uint8_t frames : {14, 12, 10, 8, 6, 16}) {
     fb[900] ^= 0x80;
     assert(driver.displayStart(bus, fb.data(), nullptr, RefreshMode::Fast, false));
     const auto commandsBefore = bus.commands.size();
