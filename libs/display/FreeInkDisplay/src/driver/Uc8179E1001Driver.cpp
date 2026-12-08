@@ -45,6 +45,13 @@ constexpr uint8_t kFastFrames = FREEINK_E1001_FAST_FRAMES;
 static_assert(FREEINK_E1001_FAST_FRAMES == 12 || FREEINK_E1001_FAST_FRAMES == 14 || FREEINK_E1001_FAST_FRAMES == 16,
               "E1001 test waveforms support 12, 14 or 16 frames; default is 16");
 
+#if FREEINK_E1001_TUNING
+uint8_t g_fastFrames = kFastFrames;
+uint8_t fastFrames() { return g_fastFrames; }
+#else
+constexpr uint8_t fastFrames() { return kFastFrames; }
+#endif
+
 bool g_fast = false;         // uc8179E1001SetFastWaveform
 bool g_modeChanged = false;  // the next fast update re-initialises with the other waveform
 
@@ -136,7 +143,7 @@ class Uc8179E1001Driver : public PanelDriver {
     Serial.printf("[E1001] %s waveform=%s frames=%u window=%u,%u,%u,%u "
                   "setup_us=%u push_us=%u trigger_to_finish_us=%u wait_us=%u sync_us=%u finish_us=%u cycle_us=%u\n",
                   _pendingPartial ? "partial" : "full", _pendingPartial && _pendingFast ? "register" : "OTP",
-                  _pendingPartial && _pendingFast ? unsigned(kFastFrames) : 0u,
+                  _pendingPartial && _pendingFast ? unsigned(_pendingFrames) : 0u,
                   unsigned(_pendingX), unsigned(_pendingY), unsigned(_pendingCols * 8), unsigned(_pendingH),
                   unsigned(_pushStartedUs - _startedUs), unsigned(_triggeredUs - _pushStartedUs),
                   unsigned(idleUs - _triggeredUs), unsigned(idleUs - waitStartedUs), unsigned(syncedUs - idleUs),
@@ -178,6 +185,7 @@ class Uc8179E1001Driver : public PanelDriver {
   uint16_t _pendingX = 0, _pendingY = 0, _pendingCols = 0, _pendingH = 0;
 #if FREEINK_E1001_PROFILE
   bool _pendingFast = false;
+  uint8_t _pendingFrames = 0;
   uint32_t _startedUs = 0, _pushStartedUs = 0, _triggeredUs = 0;
 #endif
 
@@ -191,6 +199,7 @@ class Uc8179E1001Driver : public PanelDriver {
     _pending = true;
 #if FREEINK_E1001_PROFILE
     _pendingFast = g_fast;
+    _pendingFrames = fastFrames();
     _triggeredUs = micros();
 #endif
   }
@@ -236,7 +245,7 @@ class Uc8179E1001Driver : public PanelDriver {
     for (int i = 0; i < 42; i++) {
       uint8_t b = 0;
       if (i == 0) b = levels;
-      else if (i == 1 || i == 3) b = kFastFrames;
+      else if (i == 1 || i == 3) b = fastFrames();
       else if (i == 5) b = 1;
       bus.data(b);
     }
@@ -398,6 +407,18 @@ void uc8179E1001SetFastWaveform(bool fast) {
   g_fast = fast;
   g_modeChanged = true;
 }
+
+#if FREEINK_E1001_TUNING
+bool uc8179E1001SetFastFrames(uint8_t frames) {
+  if (frames != 12 && frames != 14 && frames != 16) return false;
+  if (frames != g_fastFrames) {
+    g_fastFrames = frames;
+    g_modeChanged = true;  // reload on the next changed frame, never touch SPI during BUSY
+  }
+  return true;
+}
+uint8_t uc8179E1001FastFrames() { return fastFrames(); }
+#endif
 
 }  // namespace freeink
 

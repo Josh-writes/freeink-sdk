@@ -29,6 +29,11 @@ PanelDriver& uc8179E1001Driver();
 //   true: a shortened waveform loaded into the registers, about 770 ms; it drives the ink less
 //         and can leave faint traces.
 void uc8179E1001SetFastWaveform(bool fast);
+#if FREEINK_E1001_TUNING
+// Diagnostic build only: reconfigure the next partial update, without SPI here.
+bool uc8179E1001SetFastFrames(uint8_t frames);  // accepts only 16, 14, 12
+uint8_t uc8179E1001FastFrames();
+#endif
 
 }  // namespace freeink
 
