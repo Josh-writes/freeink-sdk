@@ -17,8 +17,10 @@ with tempfile.TemporaryDirectory(prefix="uc8253_murphy-test-") as directory:
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8253MurphyLuts.h", root / "lut/Uc8253MurphyLuts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
+    shutil.copy2(SOURCE.parent / "include/QuickRefresh.h", root / "QuickRefresh.h")
     panel = root / "driver/PanelDriver.h"
-    panel.write_text(panel.read_text().replace("../../include/GrayscaleCapabilities.h", "../GrayscaleCapabilities.h"))
+    panel.write_text(panel.read_text().replace("../../include/GrayscaleCapabilities.h", "../GrayscaleCapabilities.h")
+                     .replace("../../include/QuickRefresh.h", "../QuickRefresh.h"))
     shutil.copy2(STUBS / "EpdBus.h", root / "bus/EpdBus.h")
     for name in ("Arduino.h", "esp_heap_caps.h", "BoardConfig.h"):
         shutil.copy2(STUBS / name, root / name)

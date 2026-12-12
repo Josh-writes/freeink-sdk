@@ -36,14 +36,16 @@ constexpr uint8_t CMD_LUTC = 0x20;  // VCOM, then 0x21 WW, 0x22 KW, 0x23 WK, 0x2
 constexpr uint8_t TSSET_FULL = 0x5A;
 constexpr uint8_t TSSET_PARTIAL = 0x6E;
 
-// Register waveform frames per drive phase (about 20 ms each): 16 is about 770 ms per update.
-// Fewer frames are faster but leave more traces (12 already did on a real unit).
+// Register waveform frames per drive phase (about 20 ms each). Six (about 360 ms of waveform) is the shortest that
+// stayed readable on a real unit (2026-12-10; four and fewer were rejected): the typing waveform behind
+// QuickRefresh::Fast. It leaves light traces, which Clear frames (menus, the first frame after one) and a full
+// refresh remove. 16 was the 3.0.5 Fast.
 #ifndef FREEINK_E1001_FAST_FRAMES
-#define FREEINK_E1001_FAST_FRAMES 16
+#define FREEINK_E1001_FAST_FRAMES 6
 #endif
 constexpr uint8_t kFastFrames = FREEINK_E1001_FAST_FRAMES;
-static_assert(FREEINK_E1001_FAST_FRAMES == 12 || FREEINK_E1001_FAST_FRAMES == 14 || FREEINK_E1001_FAST_FRAMES == 16,
-              "E1001 test waveforms support 12, 14 or 16 frames; default is 16");
+static_assert(FREEINK_E1001_FAST_FRAMES >= 6 && FREEINK_E1001_FAST_FRAMES <= 16 && FREEINK_E1001_FAST_FRAMES % 2 == 0,
+              "E1001 Fast waveforms run 6..16 frames (even); six is the shortest readable");
 
 #if FREEINK_E1001_TUNING
 uint8_t g_fastFrames = kFastFrames;
@@ -57,9 +59,7 @@ bool g_modeChanged = false;  // the next fast update re-initialises with the oth
 #if FREEINK_E1001_TUNING
 bool g_wholeScan = false;    // uc8179E1001SetWholeScan: partial-window RAM writes, refresh outside PTIN
 #endif
-#if FREEINK_E1001_PROFILE
 E1001LastRefresh g_last;     // uc8179E1001LastRefresh
-#endif
 
 class Uc8179E1001Driver : public PanelDriver {
  public:
@@ -101,15 +101,22 @@ class Uc8179E1001Driver : public PanelDriver {
 
   bool supportsAsyncDisplay() const override { return true; }
 
+  // Quick refresh: Fast is the short register waveform, Clear and Off the panel's built-in partial waveform. Either
+  // way only the changed box is refreshed and the rails stay up between frames, until powerOffBetweenFrames.
+  bool supportsQuickRefresh() const override { return true; }
+  void setQuickRefresh(QuickRefresh mode) override { uc8179E1001SetFastWaveform(mode == QuickRefresh::Fast); }
+  void powerOffBetweenFrames(EpdBus& bus) override {
+    if (_pending || !_powered) return;
+    powerOff(bus);  // the next partial re-initialises (PON costs one wait)
+  }
+
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override {
     if (displayStart(bus, fb, prev, mode, turnOff)) displayFinish(bus, fb);
   }
 
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*, RefreshMode mode, bool turnOff) override {
     if (!fb) return false;
-#if FREEINK_E1001_PROFILE
     _startedUs = micros();
-#endif
     if (mode == RefreshMode::Fast && _oldValid && _shown) {
       uint16_t x, y, w, h;
       if (!dirtyBox(fb, x, y, w, h)) return false;
@@ -125,13 +132,9 @@ class Uc8179E1001Driver : public PanelDriver {
 
   void displayFinish(EpdBus& bus, const uint8_t* fb) override {
     if (!_pending) return;
-#if FREEINK_E1001_PROFILE
     const uint32_t waitStartedUs = micros();
-#endif
     bus.waitRefreshComplete(_pendingPartial ? " e1001_DRF_part" : " e1001_DRF_full");
-#if FREEINK_E1001_PROFILE
     const uint32_t idleUs = micros();
-#endif
     if (_pendingPartial) {
       bus.cmd(CMD_PTOUT);
       bus.cmd(CMD_PTIN);
@@ -142,14 +145,12 @@ class Uc8179E1001Driver : public PanelDriver {
     streamRows(bus, CMD_DTM1, fb, _pendingX / 8, _pendingCols, _pendingY, _pendingH, false);
     if (_pendingPartial) bus.cmd(CMD_PTOUT);
     _oldValid = true;
-#if FREEINK_E1001_PROFILE
     const uint32_t syncedUs = micros();
-#endif
     remember(fb);
     if (_pendingTurnOff) powerOff(bus);
     _pending = false;
-#if FREEINK_E1001_PROFILE
     const uint32_t finishedUs = micros();
+#if FREEINK_E1001_PROFILE
     Serial.printf("[E1001] %s waveform=%s frames=%u window=%u,%u,%u,%u "
                   "setup_us=%u push_us=%u trigger_to_finish_us=%u wait_us=%u sync_us=%u finish_us=%u cycle_us=%u\n",
                   _pendingPartial ? "partial" : "full", _pendingPartial && _pendingFast ? "register" : "OTP",
@@ -158,6 +159,9 @@ class Uc8179E1001Driver : public PanelDriver {
                   unsigned(_pushStartedUs - _startedUs), unsigned(_triggeredUs - _pushStartedUs),
                   unsigned(idleUs - _triggeredUs), unsigned(idleUs - waitStartedUs), unsigned(syncedUs - idleUs),
                   unsigned(finishedUs - syncedUs), unsigned(finishedUs - _startedUs));
+#else
+    (void)waitStartedUs;
+#endif
     g_last.partial = _pendingPartial;
     g_last.fast = _pendingPartial && _pendingFast;
     g_last.frames = g_last.fast ? _pendingFrames : 0;
@@ -172,7 +176,6 @@ class Uc8179E1001Driver : public PanelDriver {
     g_last.syncUs = syncedUs - idleUs;
     g_last.cycleUs = finishedUs - _startedUs;
     g_last.seq++;
-#endif
   }
 
   void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
@@ -185,9 +188,7 @@ class Uc8179E1001Driver : public PanelDriver {
     // Keep the window path blocking, as required by the facade's window API.
     if (w > _w - x) w = _w - x;
     if (h > _h - y) h = _h - y;
-#if FREEINK_E1001_PROFILE
     _startedUs = micros();
-#endif
     partialStart(bus, fb, x, y, w, h);
     _pendingTurnOff = false;
     displayFinish(bus, fb);
@@ -208,11 +209,9 @@ class Uc8179E1001Driver : public PanelDriver {
   bool _pendingTurnOff = false;
   uint16_t _pendingX = 0, _pendingY = 0, _pendingCols = 0, _pendingH = 0;
   bool _pendingWhole = false;   // this partial refreshed the whole screen (uc8179E1001SetWholeScan)
-#if FREEINK_E1001_PROFILE
   bool _pendingFast = false;
   uint8_t _pendingFrames = 0;
   uint32_t _startedUs = 0, _pushStartedUs = 0, _triggeredUs = 0;
-#endif
 
   void trigger(EpdBus& bus, bool partial, uint16_t x, uint16_t y, uint16_t cols, uint16_t h) {
     if (!partial) _pendingWhole = false;
@@ -223,11 +222,9 @@ class Uc8179E1001Driver : public PanelDriver {
     _pendingH = h;
     bus.cmd(CMD_DRF);
     _pending = true;
-#if FREEINK_E1001_PROFILE
     _pendingFast = g_fast;
     _pendingFrames = fastFrames();
     _triggeredUs = micros();
-#endif
   }
 
   void remember(const uint8_t* fb) {
@@ -376,9 +373,7 @@ class Uc8179E1001Driver : public PanelDriver {
     powerOff(bus);  // re-init needs the booster off; also drops partial mode
     initCommon(bus);
     powerOn(bus);
-#if FREEINK_E1001_PROFILE
     _pushStartedUs = micros();
-#endif
     streamRows(bus, CMD_DTM2, fb, 0, _wb, 0, _h, false);
     streamRows(bus, CMD_DTM1, fb, 0, _wb, 0, _h, true);
     bus.cmd(CMD_CCSET);
@@ -411,9 +406,7 @@ class Uc8179E1001Driver : public PanelDriver {
     const uint16_t xe = static_cast<uint16_t>((x + w - 1) | 7);
     const uint16_t cols = static_cast<uint16_t>((xe - xs + 1) / 8);
 
-#if FREEINK_E1001_PROFILE
     _pushStartedUs = micros();
-#endif
     bus.cmd(CMD_PTIN);
     setWindow(bus, xs, y, static_cast<uint16_t>(cols * 8), h);
     streamRows(bus, CMD_DTM2, fb, xs / 8, cols, y, h, false);
@@ -454,9 +447,7 @@ uint8_t uc8179E1001FastFrames() { return fastFrames(); }
 void uc8179E1001SetWholeScan(bool on) { g_wholeScan = on; }
 bool uc8179E1001WholeScan() { return g_wholeScan; }
 #endif
-#if FREEINK_E1001_PROFILE
 const E1001LastRefresh& uc8179E1001LastRefresh() { return g_last; }
-#endif
 
 }  // namespace freeink
 

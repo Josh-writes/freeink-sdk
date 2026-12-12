@@ -16,8 +16,10 @@ with tempfile.TemporaryDirectory(prefix="uc8279-test-") as directory:
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8279X3Luts.h", root / "lut/Uc8279X3Luts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
+    shutil.copy2(SOURCE.parent / "include/QuickRefresh.h", root / "QuickRefresh.h")
     panel = root / "driver/PanelDriver.h"
-    panel.write_text(panel.read_text().replace("../../include/GrayscaleCapabilities.h", "../GrayscaleCapabilities.h"))
+    panel.write_text(panel.read_text().replace("../../include/GrayscaleCapabilities.h", "../GrayscaleCapabilities.h")
+                     .replace("../../include/QuickRefresh.h", "../QuickRefresh.h"))
     (root / "Arduino.h").write_text('''#pragma once
 #include <cstdint>
 #include <cstddef>

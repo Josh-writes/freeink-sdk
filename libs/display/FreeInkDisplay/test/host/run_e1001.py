@@ -15,8 +15,10 @@ with tempfile.TemporaryDirectory(prefix="e1001-test-") as directory:
     for name in ("Uc8179E1001Driver.cpp", "Uc8179E1001Driver.h", "PanelDriver.h"):
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
+    shutil.copy2(SOURCE.parent / "include/QuickRefresh.h", root / "QuickRefresh.h")
     panel = root / "driver/PanelDriver.h"
-    panel.write_text(panel.read_text().replace("../../include/GrayscaleCapabilities.h", "../GrayscaleCapabilities.h"))
+    panel.write_text(panel.read_text().replace("../../include/GrayscaleCapabilities.h", "../GrayscaleCapabilities.h")
+                     .replace("../../include/QuickRefresh.h", "../QuickRefresh.h"))
     (root / "Arduino.h").write_text('''#pragma once
 #include <cstdint>
 #include <cstddef>
@@ -87,7 +89,7 @@ public:
 #define MALLOC_CAP_SPIRAM 1
 inline void* heap_caps_malloc(size_t n, int) { return malloc(n); }
 """)
-    for frames, profile, tuning in ((16, 0, 0), (14, 0, 0), (12, 0, 0), (16, 1, 0), (16, 1, 1)):
+    for frames, profile, tuning in ((6, 0, 0), (16, 0, 0), (14, 0, 0), (12, 0, 0), (16, 1, 0), (16, 1, 1)):
         exe = root / f"test_e1001_{frames}_{profile}_{tuning}"
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
                         "-Wno-unused-parameter", f"-DFREEINK_E1001_FAST_FRAMES={frames}",
@@ -104,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix="e1001-facade-") as directory:
     for name in ("Uc8179E1001Driver.cpp", "Uc8179E1001Driver.h", "PanelDriver.h"):
         shutil.copy2(SOURCE / "driver" / name, root / "src/driver" / name)
     shutil.copy2(SOURCE / "FreeInkDisplay.cpp", root / "src/FreeInkDisplay.cpp")
-    for name in ("FreeInkDisplay.h", "GrayscaleCapabilities.h"):
+    for name in ("FreeInkDisplay.h", "GrayscaleCapabilities.h", "QuickRefresh.h"):
         shutil.copy2(SOURCE.parent / "include" / name, root / "include" / name)
     for name in ("Arduino.h", "BoardConfig.h", "SPI.h", "esp_heap_caps.h", "sdkconfig.h"):
         shutil.copy2(HERE / "pro_stubs" / name, root / name)

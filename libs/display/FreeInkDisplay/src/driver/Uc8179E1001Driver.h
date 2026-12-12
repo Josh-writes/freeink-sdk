@@ -24,10 +24,10 @@ namespace freeink {
 
 PanelDriver& uc8179E1001Driver();
 
-// Waveform for fast (partial) updates, set from the app's settings:
-//   false (the default): the panel's built-in waveform, about 870 ms, clean.
-//   true: a shortened waveform loaded into the registers, about 770 ms; it drives the ink less
-//         and can leave faint traces.
+// Waveform for fast (partial) updates; setQuickRefresh sets it (Fast = true):
+//   false (the default): the panel's built-in waveform, about 770 ms, clean.
+//   true: a six-frame waveform loaded into the registers, about 360 ms; it drives the ink less
+//         and leaves light traces.
 void uc8179E1001SetFastWaveform(bool fast);
 #if FREEINK_E1001_TUNING
 // Diagnostic build only: reconfigure the next partial update, without SPI here.
@@ -37,7 +37,6 @@ uint8_t uc8179E1001FastFrames();
 void uc8179E1001SetWholeScan(bool on);
 bool uc8179E1001WholeScan();
 #endif
-#if FREEINK_E1001_PROFILE
 // The last finished refresh, for the app's timing log (times in microseconds; seq counts refreshes).
 struct E1001LastRefresh {
   bool partial = false, fast = false, whole = false;
@@ -47,12 +46,10 @@ struct E1001LastRefresh {
   uint32_t seq = 0;
 };
 const E1001LastRefresh& uc8179E1001LastRefresh();
-#endif
 
 }  // namespace freeink
 
-// Test builds only: -DFREEINK_E1001_FAST_FRAMES=12 or 14 shortens Fast (default 16).
-// Clear remains OTP. These candidates need ghosting and temperature tests.
+// -DFREEINK_E1001_FAST_FRAMES=6..16 (even) sets Fast (default 6). Clear remains OTP.
 // -DFREEINK_E1001_PROFILE=1 logs setup/push, trigger-to-observed-idle, residual wait,
 // OLD-plane sync and finish timings in microseconds. Trigger-to-idle includes any
 // scheduling delay before finish; it is not an optical visibility measurement.
