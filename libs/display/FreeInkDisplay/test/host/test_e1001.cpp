@@ -68,12 +68,12 @@ int main() {
   driver.display(bus, fb.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.luts.size() == 6);
   for (const auto& lut : bus.luts) assert(lut.size() == 42);
-  assert(bus.luts[2][0] == 0x5A && bus.luts[3][0] == 0x84 && bus.luts[2][1] == FREEINK_E1001_FAST_FRAMES && "KW/WK drive, selected frames");
+  assert(bus.luts[2][0] == 0x5A && bus.luts[3][0] == 0x84 && bus.luts[2][1] == 0 && bus.luts[2][3] == FREEINK_E1001_FAST_FRAMES && "KW/WK drive, one phase, selected frames");
 #if FREEINK_E1001_TUNING
   // Runtime selection does no panel work until the current waveform is finished.
-  assert(!uc8179E1001SetFastFrames(4));
+  assert(!uc8179E1001SetFastFrames(2));
   assert(!uc8179E1001SetFastFrames(7));
-  assert(!uc8179E1001SetFastFrames(18));
+  assert(!uc8179E1001SetFastFrames(26));
   for (uint8_t frames : {14, 12, 10, 8, 6, 16}) {
     fb[900] ^= 0x80;
     assert(driver.displayStart(bus, fb.data(), nullptr, RefreshMode::Fast, false));
@@ -85,7 +85,7 @@ int main() {
     fb[901] ^= 0x80;
     driver.display(bus, fb.data(), nullptr, RefreshMode::Fast, false);
     assert(uc8179E1001FastFrames() == frames);
-    assert(bus.luts.size() == 6 && bus.luts[2][1] == frames && bus.luts[2][3] == frames);
+    assert(bus.luts.size() == 6 && bus.luts[2][1] == 0 && bus.luts[2][3] == frames);
   }
 #endif
   uc8179E1001SetFastWaveform(false);

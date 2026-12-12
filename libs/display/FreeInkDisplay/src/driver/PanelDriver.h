@@ -64,6 +64,10 @@ class PanelDriver {
   // takes effect on the next frame and is not kept across restarts; false when the count is out of range.
   virtual uint8_t quickFrames() const { return 0; }
   virtual bool setQuickFrames(uint8_t frames) { (void)frames; return false; }
+  // The Fast waveform's shape where a panel has more than one (test builds): its name, or nullptr when there is no
+  // choice; nextQuickShape switches to the next one until restart.
+  virtual const char* quickShape() const { return nullptr; }
+  virtual bool nextQuickShape() { return false; }
 
   // --- core paint path (load RAM + refresh) ---
   virtual void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) = 0;

@@ -686,6 +686,10 @@ uint8_t FreeInkDisplay::quickFrames() const { return _driver != nullptr ? _drive
 
 bool FreeInkDisplay::setQuickFrames(uint8_t frames) { return _driver != nullptr && _driver->setQuickFrames(frames); }
 
+const char* FreeInkDisplay::quickShape() const { return _driver != nullptr ? _driver->quickShape() : nullptr; }
+
+bool FreeInkDisplay::nextQuickShape() { return _driver != nullptr && _driver->nextQuickShape(); }
+
 bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();
 }

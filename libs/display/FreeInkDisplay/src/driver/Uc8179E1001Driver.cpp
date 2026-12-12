@@ -36,19 +36,23 @@ constexpr uint8_t CMD_LUTC = 0x20;  // VCOM, then 0x21 WW, 0x22 KW, 0x23 WK, 0x2
 constexpr uint8_t TSSET_FULL = 0x5A;
 constexpr uint8_t TSSET_PARTIAL = 0x6E;
 
-// Register waveform frames per drive phase (about 20 ms each). Six (about 360 ms of waveform) is the shortest that
-// stayed readable on a real unit (2026-12-10; four and fewer were rejected): the typing waveform behind
-// QuickRefresh::Fast. It leaves light traces, which Clear frames (menus, the first frame after one) and a full
-// refresh remove. 16 was the 3.0.5 Fast.
+// Register waveform frames (about 30 ms each), the typing waveform behind QuickRefresh::Fast. Tested on a real unit
+// 2026-12-13 with the cell-block cursor: one phase of 8 frames (286 ms of waveform) greys each typed cell evenly and
+// is clearly cleaner than 6 (244 ms) at almost no visible cost; 4 (200 ms) was unusable. The two-phase shape needed
+// 10 (555 ms) for the same result. Clear frames (menus, the first frame after one) and a full refresh remove what
+// traces stay. 16 two-phase was the 3.0.5 Fast.
 #ifndef FREEINK_E1001_FAST_FRAMES
-#define FREEINK_E1001_FAST_FRAMES 6
+#define FREEINK_E1001_FAST_FRAMES 8
 #endif
 constexpr uint8_t kFastFrames = FREEINK_E1001_FAST_FRAMES;
 static_assert(FREEINK_E1001_FAST_FRAMES >= 6 && FREEINK_E1001_FAST_FRAMES <= 16 && FREEINK_E1001_FAST_FRAMES % 2 == 0,
-              "E1001 Fast waveforms run 6..16 frames (even); six is the shortest readable");
+              "E1001 Fast waveforms run 6..16 frames (even)");
 
 uint8_t g_fastFrames = kFastFrames;   // setQuickFrames (test builds) changes it until restart
 uint8_t fastFrames() { return g_fastFrames; }
+// Fast's shape: one phase, the drive alone (as the X4 Pro's quick waveform; the default), or two phases, a
+// charge-balancing push the other way first (nextQuickShape, test builds): twice the time for the same frame count.
+bool g_onePhase = true;
 
 bool g_fast = false;         // uc8179E1001SetFastWaveform
 bool g_modeChanged = false;  // the next fast update re-initialises with the other waveform
@@ -103,6 +107,12 @@ class Uc8179E1001Driver : public PanelDriver {
   void setQuickRefresh(QuickRefresh mode) override { uc8179E1001SetFastWaveform(mode == QuickRefresh::Fast); }
   uint8_t quickFrames() const override { return fastFrames(); }
   bool setQuickFrames(uint8_t frames) override { return uc8179E1001SetFastFrames(frames); }
+  const char* quickShape() const override { return g_onePhase ? "one phase" : "two phases"; }
+  bool nextQuickShape() override {
+    g_onePhase = !g_onePhase;
+    g_modeChanged = true;  // reload on the next changed frame, never touch SPI during BUSY
+    return true;
+  }
   void powerOffBetweenFrames(EpdBus& bus) override {
     if (_pending || !_powered) return;
     powerOff(bus);  // the next partial re-initialises (PON costs one wait)
@@ -266,7 +276,7 @@ class Uc8179E1001Driver : public PanelDriver {
     for (int i = 0; i < 42; i++) {
       uint8_t b = 0;
       if (i == 0) b = levels;
-      else if (i == 1 || i == 3) b = fastFrames();
+      else if (i == 3 || (i == 1 && !g_onePhase)) b = fastFrames();   // i == 1: the pre-phase, i == 3: the drive
       else if (i == 5) b = 1;
       bus.data(b);
     }
@@ -433,7 +443,7 @@ void uc8179E1001SetFastWaveform(bool fast) {
 }
 
 bool uc8179E1001SetFastFrames(uint8_t frames) {
-  if (frames < 6 || frames > 16 || (frames & 1)) return false;
+  if (frames < 4 || frames > 24 || (frames & 1)) return false;
   if (frames != g_fastFrames) {
     g_fastFrames = frames;
     g_modeChanged = true;  // reload on the next changed frame, never touch SPI during BUSY

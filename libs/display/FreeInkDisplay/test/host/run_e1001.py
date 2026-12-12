@@ -89,7 +89,7 @@ public:
 #define MALLOC_CAP_SPIRAM 1
 inline void* heap_caps_malloc(size_t n, int) { return malloc(n); }
 """)
-    for frames, profile, tuning in ((6, 0, 0), (16, 0, 0), (14, 0, 0), (12, 0, 0), (16, 1, 0), (16, 1, 1)):
+    for frames, profile, tuning in ((8, 0, 0), (6, 0, 0), (16, 0, 0), (12, 0, 0), (16, 1, 0), (16, 1, 1)):
         exe = root / f"test_e1001_{frames}_{profile}_{tuning}"
         subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
                         "-Wno-unused-parameter", f"-DFREEINK_E1001_FAST_FRAMES={frames}",
