@@ -87,11 +87,21 @@ int main() {
     assert(bus.luts.size() == 6 && bus.luts[2][1] == 0 && bus.luts[2][3] == frames);
   }
 #endif
+  // Clear is the same one-phase register waveform with more frames: the tables are rewritten with the rails up.
   uc8179E1001SetFastWaveform(false);
   bus.luts.clear();
+  const auto offsBeforeClear = bus.powerOffs;
   fb[size_t(6) * WB] ^= 0x01;
   driver.display(bus, fb.data(), nullptr, RefreshMode::Fast, false);
+  assert(bus.luts.size() == 6 && bus.luts[2][3] == FREEINK_E1001_CLEAR_FRAMES && "Clear: register tables");
+  assert(bus.powerOffs == offsBeforeClear && "Fast <-> Clear rewrites the tables without a power cycle");
+  // Clear frames 0: the panel's own partial waveform, no register tables.
+  assert(uc8179E1001SetClearFrames(0));
+  bus.luts.clear();
+  fb[size_t(7) * WB] ^= 0x01;
+  driver.display(bus, fb.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.luts.empty() && "back on the built-in waveform: no register tables");
+  assert(uc8179E1001SetClearFrames(FREEINK_E1001_CLEAR_FRAMES));
 
   // Deep sleep powers down and loses controller RAM: the next fast request is
   // promoted to a full refresh.

@@ -32,6 +32,12 @@ void uc8179E1001SetFastWaveform(bool fast);
 // Fast's frame count (setQuickFrames): reconfigures the next partial update, without SPI here.
 bool uc8179E1001SetFastFrames(uint8_t frames);  // accepts 2..120 (test builds; with the frame rate)
 uint8_t uc8179E1001FastFrames();
+// Clear's frames (setQuickClearFrames): 2..200 at the register rate, or 0 for the panel's own partial waveform.
+bool uc8179E1001SetClearFrames(uint8_t frames);
+// Clear's default frames at 200 Hz (test builds tune it).
+#ifndef FREEINK_E1001_CLEAR_FRAMES
+#define FREEINK_E1001_CLEAR_FRAMES 40
+#endif
 #if FREEINK_E1001_TUNING
 // Whole-screen refresh: the RAM write stays windowed, the waveform runs outside partial mode (GxEPD2's default).
 void uc8179E1001SetWholeScan(bool on);
@@ -43,7 +49,8 @@ struct E1001LastRefresh {
   uint8_t frames = 0;
   uint16_t x = 0, y = 0, w = 0, h = 0;
   uint32_t setupUs = 0, pushUs = 0, busyUs = 0, syncUs = 0, cycleUs = 0;
-  uint16_t rateHz = 0;       // the Fast frame rate (0 for Clear and full)
+  uint16_t rateHz = 0;       // the register waveform's frame rate (0 for the panel's own and full)
+  bool clear = false;        // a Clear frame (menus), not Fast
   uint32_t seq = 0;
 };
 const E1001LastRefresh& uc8179E1001LastRefresh();

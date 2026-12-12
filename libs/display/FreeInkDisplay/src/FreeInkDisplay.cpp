@@ -690,6 +690,12 @@ const char* FreeInkDisplay::quickShape() const { return _driver != nullptr ? _dr
 
 bool FreeInkDisplay::nextQuickShape() { return _driver != nullptr && _driver->nextQuickShape(); }
 
+int16_t FreeInkDisplay::quickClearFrames() const { return _driver != nullptr ? _driver->quickClearFrames() : -1; }
+
+bool FreeInkDisplay::setQuickClearFrames(uint8_t frames) {
+  return _driver != nullptr && _driver->setQuickClearFrames(frames);
+}
+
 uint16_t FreeInkDisplay::quickRateHz() const { return _driver != nullptr ? _driver->quickRateHz() : 0; }
 
 bool FreeInkDisplay::nextQuickRate() { return _driver != nullptr && _driver->nextQuickRate(); }

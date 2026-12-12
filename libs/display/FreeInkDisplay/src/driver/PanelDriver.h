@@ -70,6 +70,9 @@ class PanelDriver {
   virtual bool nextQuickShape() { return false; }
   // The Fast waveform's frame rate in Hz (0 = not tunable) and the next one (test builds, until restart). The driver
   // rescales the frame count so the ink is driven as long as before.
+  // Frames of the Clear quick waveform (test builds): -1 = not tunable, 0 = the panel's own waveform.
+  virtual int16_t quickClearFrames() const { return -1; }
+  virtual bool setQuickClearFrames(uint8_t frames) { (void)frames; return false; }
   virtual uint16_t quickRateHz() const { return 0; }
   virtual bool nextQuickRate() { return false; }
 

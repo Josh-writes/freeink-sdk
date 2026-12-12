@@ -51,12 +51,18 @@ static_assert(FREEINK_E1001_FAST_FRAMES >= 8 && FREEINK_E1001_FAST_FRAMES <= 64,
 
 uint8_t g_fastFrames = kFastFrames;   // setQuickFrames (test builds) changes it until restart
 uint8_t fastFrames() { return g_fastFrames; }
+// Clear (QuickRefresh::Clear, menus and the first note frame after one): the same one-phase register waveform at the
+// same rate with more frames, or 0 = the panel's own partial waveform (OTP, about 900 ms). setQuickClearFrames
+// (test builds) changes it until restart.
+uint8_t g_clearFrames = FREEINK_E1001_CLEAR_FRAMES;
 // Fast's shape: one phase, the drive alone (as the X4 Pro's quick waveform; the default), or two phases, a
 // charge-balancing push the other way first (nextQuickShape, test builds): twice the time for the same frame count.
 bool g_onePhase = true;
 
 bool g_fast = false;         // uc8179E1001SetFastWaveform
 bool g_modeChanged = false;  // the next fast update re-initialises with the other waveform
+// The partial waveform the next frame uses: register frames, or 0 for the panel's own.
+uint8_t activeFrames() { return g_fast ? g_fastFrames : g_clearFrames; }
 // Fast's frame rate (PLL 0x30): 200 Hz; nextQuickRate (test builds) steps through the others. The Fast path writes
 // PLL; once it has, every other initialisation writes the controller's default (50 Hz) back, so Clear and full
 // refreshes run as the panel's own waveforms expect.
@@ -122,14 +128,18 @@ class Uc8179E1001Driver : public PanelDriver {
     g_modeChanged = true;  // reload on the next changed frame, never touch SPI during BUSY
     return true;
   }
+  int16_t quickClearFrames() const override { return g_clearFrames; }
+  bool setQuickClearFrames(uint8_t frames) override { return uc8179E1001SetClearFrames(frames); }
   uint16_t quickRateHz() const override { return kRateHz[g_rateIdx]; }
   bool nextQuickRate() override {
     const uint8_t next = static_cast<uint8_t>((g_rateIdx + 1) % (sizeof(kRateHz) / sizeof(kRateHz[0])));
     // The same ink time at the new rate: frames x period stays as it was.
-    uint32_t frames = (static_cast<uint32_t>(g_fastFrames) * kRateHz[next] + kRateHz[g_rateIdx] / 2) / kRateHz[g_rateIdx];
-    if (frames < 2) frames = 2;
-    if (frames > 120) frames = 120;
-    g_fastFrames = static_cast<uint8_t>(frames);
+    auto rescale = [&](uint8_t n) {
+      uint32_t f = (static_cast<uint32_t>(n) * kRateHz[next] + kRateHz[g_rateIdx] / 2) / kRateHz[g_rateIdx];
+      return static_cast<uint8_t>(f < 2 ? 2 : f > 200 ? 200 : f);
+    };
+    g_fastFrames = rescale(g_fastFrames);
+    if (g_clearFrames) g_clearFrames = rescale(g_clearFrames);
     g_rateIdx = next;
     g_modeChanged = true;
     return true;
@@ -205,6 +215,7 @@ class Uc8179E1001Driver : public PanelDriver {
     g_last.syncUs = syncedUs - idleUs;
     g_last.cycleUs = finishedUs - _startedUs;
     g_last.rateHz = g_last.fast ? kRateHz[g_rateIdx] : 0;
+    g_last.clear = _pendingPartial && _pendingClear;
     g_last.seq++;
   }
 
@@ -240,7 +251,10 @@ class Uc8179E1001Driver : public PanelDriver {
   uint16_t _pendingX = 0, _pendingY = 0, _pendingCols = 0, _pendingH = 0;
   bool _pendingWhole = false;   // this partial refreshed the whole screen (uc8179E1001SetWholeScan)
   bool _pendingFast = false;
+  bool _pendingClear = false;
   uint8_t _pendingFrames = 0;
+  bool _loadedReg = false;      // the partial mode runs a register waveform (else the panel's own)
+  uint8_t _loadedFrames = 0;    // the register tables hold this many frames
   uint32_t _startedUs = 0, _pushStartedUs = 0, _triggeredUs = 0;
 
   void trigger(EpdBus& bus, bool partial, uint16_t x, uint16_t y, uint16_t cols, uint16_t h) {
@@ -252,8 +266,9 @@ class Uc8179E1001Driver : public PanelDriver {
     _pendingH = h;
     bus.cmd(CMD_DRF);
     _pending = true;
-    _pendingFast = g_fast;
-    _pendingFrames = fastFrames();
+    _pendingFast = activeFrames() > 0;   // a register waveform (Fast, or a quick Clear)
+    _pendingFrames = activeFrames();
+    _pendingClear = !g_fast;
     _triggeredUs = micros();
   }
 
@@ -293,18 +308,18 @@ class Uc8179E1001Driver : public PanelDriver {
   }
 
   // Register waveform (GxEPD2 GDEY075T7 recipe, shortened): charge-balancing pre-phase, then the drive.
-  void writeLut(EpdBus& bus, uint8_t reg, uint8_t levels) {
+  void writeLut(EpdBus& bus, uint8_t reg, uint8_t levels, uint8_t frames) {
     bus.cmd(reg);
     for (int i = 0; i < 42; i++) {
       uint8_t b = 0;
       if (i == 0) b = levels;
-      else if (i == 3 || (i == 1 && !g_onePhase)) b = fastFrames();   // i == 1: the pre-phase, i == 3: the drive
+      else if (i == 3 || (i == 1 && !g_onePhase)) b = frames;   // i == 1: the pre-phase, i == 3: the drive
       else if (i == 5) b = 1;
       bus.data(b);
     }
   }
-  void loadRegisterWaveform(EpdBus& bus) {
-    bus.cmd(0x30);  // PLL: the Fast frame rate
+  void loadRegisterWaveform(EpdBus& bus, uint8_t frames) {
+    bus.cmd(0x30);  // PLL: the register waveforms' frame rate
     bus.data(kRateCodes[g_rateIdx]);
     g_rateTouched = g_rateIdx != 0;
     bus.cmd(CMD_PSR);
@@ -312,12 +327,13 @@ class Uc8179E1001Driver : public PanelDriver {
     bus.cmd(CMD_CDI);
     bus.data(0x39);
     bus.data(0x07);
-    writeLut(bus, CMD_LUTC, 0x00);
-    writeLut(bus, 0x21, 0x00);
-    writeLut(bus, 0x22, 0x5A);
-    writeLut(bus, 0x23, 0x84);
-    writeLut(bus, 0x24, 0x00);
-    writeLut(bus, 0x25, 0x00);
+    writeLut(bus, CMD_LUTC, 0x00, frames);
+    writeLut(bus, 0x21, 0x00, frames);
+    writeLut(bus, 0x22, 0x5A, frames);
+    writeLut(bus, 0x23, 0x84, frames);
+    writeLut(bus, 0x24, 0x00, frames);
+    writeLut(bus, 0x25, 0x00, frames);
+    _loadedFrames = frames;
   }
 
   void initCommon(EpdBus& bus) {
@@ -422,14 +438,15 @@ class Uc8179E1001Driver : public PanelDriver {
 
   // Fast update of one window with the built-in or the register waveform (uc8179E1001SetFastWaveform).
   void partialStart(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
-    if (g_modeChanged) {  // the app switched waveform: re-initialise with the new one
-      powerOff(bus);
-      g_modeChanged = false;
-    }
+    // Fast and Clear are both register waveforms (or Clear is the panel's own): switching between two register ones
+    // rewrites the tables with the rails up (well under 1 ms); to or from the panel's own re-initialises.
+    const uint8_t frames = activeFrames();
+    const bool reg = frames > 0;
+    if (_partialMode && reg != _loadedReg) powerOff(bus);
     if (!_partialMode) {
       initCommon(bus);
-      if (g_fast) {
-        loadRegisterWaveform(bus);
+      if (reg) {
+        loadRegisterWaveform(bus, frames);
       } else {
         bus.cmd(CMD_CCSET);
         bus.data(0x02);
@@ -438,7 +455,11 @@ class Uc8179E1001Driver : public PanelDriver {
       }
       powerOn(bus);
       _partialMode = true;
+    } else if (reg && (g_modeChanged || frames != _loadedFrames)) {
+      loadRegisterWaveform(bus, frames);
     }
+    _loadedReg = reg;
+    g_modeChanged = false;
     const uint16_t xs = x & ~7u;
     const uint16_t xe = static_cast<uint16_t>((x + w - 1) | 7);
     const uint16_t cols = static_cast<uint16_t>((xe - xs + 1) / 8);
@@ -480,6 +501,11 @@ bool uc8179E1001SetFastFrames(uint8_t frames) {
   return true;
 }
 uint8_t uc8179E1001FastFrames() { return fastFrames(); }
+bool uc8179E1001SetClearFrames(uint8_t frames) {
+  if (frames == 1 || frames > 200) return false;   // 0 = the panel's own waveform
+  g_clearFrames = frames;                           // picked up by the next partial frame
+  return true;
+}
 #if FREEINK_E1001_TUNING
 void uc8179E1001SetWholeScan(bool on) { g_wholeScan = on; }
 bool uc8179E1001WholeScan() { return g_wholeScan; }
