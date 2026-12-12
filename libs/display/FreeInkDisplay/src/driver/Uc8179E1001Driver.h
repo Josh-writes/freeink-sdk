@@ -33,6 +33,20 @@ void uc8179E1001SetFastWaveform(bool fast);
 // Diagnostic build only: reconfigure the next partial update, without SPI here.
 bool uc8179E1001SetFastFrames(uint8_t frames);  // accepts even counts 6..16
 uint8_t uc8179E1001FastFrames();
+// Whole-screen refresh: the RAM write stays windowed, the waveform runs outside partial mode (GxEPD2's default).
+void uc8179E1001SetWholeScan(bool on);
+bool uc8179E1001WholeScan();
+#endif
+#if FREEINK_E1001_PROFILE
+// The last finished refresh, for the app's timing log (times in microseconds; seq counts refreshes).
+struct E1001LastRefresh {
+  bool partial = false, fast = false, whole = false;
+  uint8_t frames = 0;
+  uint16_t x = 0, y = 0, w = 0, h = 0;
+  uint32_t setupUs = 0, pushUs = 0, busyUs = 0, syncUs = 0, cycleUs = 0;
+  uint32_t seq = 0;
+};
+const E1001LastRefresh& uc8179E1001LastRefresh();
 #endif
 
 }  // namespace freeink

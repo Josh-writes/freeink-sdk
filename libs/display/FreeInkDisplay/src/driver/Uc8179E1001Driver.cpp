@@ -54,6 +54,12 @@ constexpr uint8_t fastFrames() { return kFastFrames; }
 
 bool g_fast = false;         // uc8179E1001SetFastWaveform
 bool g_modeChanged = false;  // the next fast update re-initialises with the other waveform
+#if FREEINK_E1001_TUNING
+bool g_wholeScan = false;    // uc8179E1001SetWholeScan: partial-window RAM writes, refresh outside PTIN
+#endif
+#if FREEINK_E1001_PROFILE
+E1001LastRefresh g_last;     // uc8179E1001LastRefresh
+#endif
 
 class Uc8179E1001Driver : public PanelDriver {
  public:
@@ -66,6 +72,10 @@ class Uc8179E1001Driver : public PanelDriver {
 
   const char* controllerName() const override { return "UC8179"; }
   uint32_t spiHz() const override {
+#if FREEINK_E1001_TUNING && defined(FREEINK_E1001_TEST_SPI_HZ)
+    static_assert(FREEINK_E1001_TEST_SPI_HZ >= 4000000 && FREEINK_E1001_TEST_SPI_HZ <= 10000000);
+    return FREEINK_E1001_TEST_SPI_HZ;
+#endif
     return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 4000000;
   }
   BusyPolarity busyPolarity() const override { return BusyPolarity::UcIdleHigh; }
@@ -148,6 +158,20 @@ class Uc8179E1001Driver : public PanelDriver {
                   unsigned(_pushStartedUs - _startedUs), unsigned(_triggeredUs - _pushStartedUs),
                   unsigned(idleUs - _triggeredUs), unsigned(idleUs - waitStartedUs), unsigned(syncedUs - idleUs),
                   unsigned(finishedUs - syncedUs), unsigned(finishedUs - _startedUs));
+    g_last.partial = _pendingPartial;
+    g_last.fast = _pendingPartial && _pendingFast;
+    g_last.frames = g_last.fast ? _pendingFrames : 0;
+    g_last.whole = _pendingWhole;
+    g_last.x = _pendingX;
+    g_last.y = _pendingY;
+    g_last.w = static_cast<uint16_t>(_pendingCols * 8);
+    g_last.h = _pendingH;
+    g_last.setupUs = _pushStartedUs - _startedUs;
+    g_last.pushUs = _triggeredUs - _pushStartedUs;
+    g_last.busyUs = idleUs - _triggeredUs;
+    g_last.syncUs = syncedUs - idleUs;
+    g_last.cycleUs = finishedUs - _startedUs;
+    g_last.seq++;
 #endif
   }
 
@@ -183,6 +207,7 @@ class Uc8179E1001Driver : public PanelDriver {
   bool _pendingPartial = false;
   bool _pendingTurnOff = false;
   uint16_t _pendingX = 0, _pendingY = 0, _pendingCols = 0, _pendingH = 0;
+  bool _pendingWhole = false;   // this partial refreshed the whole screen (uc8179E1001SetWholeScan)
 #if FREEINK_E1001_PROFILE
   bool _pendingFast = false;
   uint8_t _pendingFrames = 0;
@@ -190,6 +215,7 @@ class Uc8179E1001Driver : public PanelDriver {
 #endif
 
   void trigger(EpdBus& bus, bool partial, uint16_t x, uint16_t y, uint16_t cols, uint16_t h) {
+    if (!partial) _pendingWhole = false;
     _pendingPartial = partial;
     _pendingX = x;
     _pendingY = y;
@@ -391,6 +417,13 @@ class Uc8179E1001Driver : public PanelDriver {
     bus.cmd(CMD_PTIN);
     setWindow(bus, xs, y, static_cast<uint16_t>(cols * 8), h);
     streamRows(bus, CMD_DTM2, fb, xs / 8, cols, y, h, false);
+#if FREEINK_E1001_TUNING
+    // Whole-screen refresh (GxEPD2's default for this glass, usePartialUpdateWindow = false, "for better image"):
+    // the RAM write stays windowed, the waveform runs outside partial mode. Both planes outside the window already
+    // hold the shown frame, so only the window's pixels change.
+    _pendingWhole = g_wholeScan;
+    if (g_wholeScan) bus.cmd(CMD_PTOUT);
+#endif
     trigger(bus, true, xs, y, cols, h);
   }
 };
@@ -418,6 +451,11 @@ bool uc8179E1001SetFastFrames(uint8_t frames) {
   return true;
 }
 uint8_t uc8179E1001FastFrames() { return fastFrames(); }
+void uc8179E1001SetWholeScan(bool on) { g_wholeScan = on; }
+bool uc8179E1001WholeScan() { return g_wholeScan; }
+#endif
+#if FREEINK_E1001_PROFILE
+const E1001LastRefresh& uc8179E1001LastRefresh() { return g_last; }
 #endif
 
 }  // namespace freeink
