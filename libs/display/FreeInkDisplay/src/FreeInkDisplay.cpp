@@ -682,6 +682,10 @@ void FreeInkDisplay::setQuickRefresh(QuickRefresh mode) {
   if (_driver) _driver->setQuickRefresh(mode);
 }
 
+uint8_t FreeInkDisplay::quickFrames() const { return _driver != nullptr ? _driver->quickFrames() : 0; }
+
+bool FreeInkDisplay::setQuickFrames(uint8_t frames) { return _driver != nullptr && _driver->setQuickFrames(frames); }
+
 bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();
 }

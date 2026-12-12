@@ -220,6 +220,7 @@ constexpr uint8_t kQuickFramesClear = 14;  // very clean
 constexpr uint8_t kQuickPll = 0x0F;        // stock's own value for its text AA waveform; the B/W default is 0x0E
 struct QuickState {
   QuickRefresh mode = QuickRefresh::Off;
+  uint8_t fastFrames = kQuickFramesFast;   // setQuickFrames (test builds) changes it until restart
   Uc8279X4QuickStats stats;
 };
 QuickState g_quick;
@@ -229,7 +230,7 @@ bool quickGlassOk() {
   return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro && v >= 0x67 && v <= 0x69;
 }
 
-uint8_t quickFrames() { return g_quick.mode == QuickRefresh::Clear ? kQuickFramesClear : kQuickFramesFast; }
+uint8_t quickFrames() { return g_quick.mode == QuickRefresh::Clear ? kQuickFramesClear : g_quick.fastFrames; }
 
 // The short B/W waveform: one phase of `frames` frames. Only pixels that change are driven (0x22 old black -> new
 // white on VSL, 0x23 old white -> new black on VSH; rails per the X3/X4 UC8279 tables: 1 = VSH, 2 = VSL); VCOM, WW
@@ -647,6 +648,14 @@ void Uc8279X4Driver::powerOffBetweenFrames(EpdBus& bus) {
 }
 
 bool Uc8279X4Driver::supportsQuickRefresh() const { return quickGlassOk(); }
+
+uint8_t Uc8279X4Driver::quickFrames() const { return quickGlassOk() ? g_quick.fastFrames : 0; }
+
+bool Uc8279X4Driver::setQuickFrames(uint8_t frames) {
+  if (!quickGlassOk() || frames < 2 || frames > 30) return false;   // the LUT counts up to 63; 30 is past Clear
+  g_quick.fastFrames = frames;   // the tables are written again before every quick frame
+  return true;
+}
 
 void Uc8279X4Driver::setQuickRefresh(QuickRefresh mode) {
   // Leaving quick refresh: the rails it held are released by the application's idle power-off, or by the next

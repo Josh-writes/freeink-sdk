@@ -47,12 +47,8 @@ constexpr uint8_t kFastFrames = FREEINK_E1001_FAST_FRAMES;
 static_assert(FREEINK_E1001_FAST_FRAMES >= 6 && FREEINK_E1001_FAST_FRAMES <= 16 && FREEINK_E1001_FAST_FRAMES % 2 == 0,
               "E1001 Fast waveforms run 6..16 frames (even); six is the shortest readable");
 
-#if FREEINK_E1001_TUNING
-uint8_t g_fastFrames = kFastFrames;
+uint8_t g_fastFrames = kFastFrames;   // setQuickFrames (test builds) changes it until restart
 uint8_t fastFrames() { return g_fastFrames; }
-#else
-constexpr uint8_t fastFrames() { return kFastFrames; }
-#endif
 
 bool g_fast = false;         // uc8179E1001SetFastWaveform
 bool g_modeChanged = false;  // the next fast update re-initialises with the other waveform
@@ -105,6 +101,8 @@ class Uc8179E1001Driver : public PanelDriver {
   // way only the changed box is refreshed and the rails stay up between frames, until powerOffBetweenFrames.
   bool supportsQuickRefresh() const override { return true; }
   void setQuickRefresh(QuickRefresh mode) override { uc8179E1001SetFastWaveform(mode == QuickRefresh::Fast); }
+  uint8_t quickFrames() const override { return fastFrames(); }
+  bool setQuickFrames(uint8_t frames) override { return uc8179E1001SetFastFrames(frames); }
   void powerOffBetweenFrames(EpdBus& bus) override {
     if (_pending || !_powered) return;
     powerOff(bus);  // the next partial re-initialises (PON costs one wait)
@@ -434,7 +432,6 @@ void uc8179E1001SetFastWaveform(bool fast) {
   g_modeChanged = true;
 }
 
-#if FREEINK_E1001_TUNING
 bool uc8179E1001SetFastFrames(uint8_t frames) {
   if (frames < 6 || frames > 16 || (frames & 1)) return false;
   if (frames != g_fastFrames) {
@@ -444,6 +441,7 @@ bool uc8179E1001SetFastFrames(uint8_t frames) {
   return true;
 }
 uint8_t uc8179E1001FastFrames() { return fastFrames(); }
+#if FREEINK_E1001_TUNING
 void uc8179E1001SetWholeScan(bool on) { g_wholeScan = on; }
 bool uc8179E1001WholeScan() { return g_wholeScan; }
 #endif

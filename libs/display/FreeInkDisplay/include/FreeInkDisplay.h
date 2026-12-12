@@ -210,6 +210,8 @@ class FreeInkDisplay {
   // driver keeps its rails powered after a Fast refresh until powerOffBetweenFrames().
   bool supportsQuickRefresh() const;
   void setQuickRefresh(QuickRefresh mode);
+  uint8_t quickFrames() const;            // PanelDriver::quickFrames (0 = not tunable)
+  bool setQuickFrames(uint8_t frames);    // test builds: the Fast waveform's frame count, until restart
   // True when the selected driver can use an ordinary deferred B/W refresh as
   // the base for a following grayscale pass.
   bool supportsAsyncGrayscaleBase() const;

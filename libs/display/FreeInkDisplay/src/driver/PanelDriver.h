@@ -60,6 +60,10 @@ class PanelDriver {
   // frames while the mode is not Off; powerOffBetweenFrames() then releases them.
   virtual bool supportsQuickRefresh() const { return false; }
   virtual void setQuickRefresh(QuickRefresh mode) { (void)mode; }
+  // Frames of the Fast quick waveform, for tuning on test builds (0 = this panel has no tunable one). setQuickFrames
+  // takes effect on the next frame and is not kept across restarts; false when the count is out of range.
+  virtual uint8_t quickFrames() const { return 0; }
+  virtual bool setQuickFrames(uint8_t frames) { (void)frames; return false; }
 
   // --- core paint path (load RAM + refresh) ---
   virtual void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) = 0;

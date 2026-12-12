@@ -29,10 +29,10 @@ PanelDriver& uc8179E1001Driver();
 //   true: a six-frame waveform loaded into the registers, about 360 ms; it drives the ink less
 //         and leaves light traces.
 void uc8179E1001SetFastWaveform(bool fast);
-#if FREEINK_E1001_TUNING
-// Diagnostic build only: reconfigure the next partial update, without SPI here.
+// Fast's frame count (setQuickFrames): reconfigures the next partial update, without SPI here.
 bool uc8179E1001SetFastFrames(uint8_t frames);  // accepts even counts 6..16
 uint8_t uc8179E1001FastFrames();
+#if FREEINK_E1001_TUNING
 // Whole-screen refresh: the RAM write stays windowed, the waveform runs outside partial mode (GxEPD2's default).
 void uc8179E1001SetWholeScan(bool on);
 bool uc8179E1001WholeScan();

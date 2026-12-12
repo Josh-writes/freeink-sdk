@@ -126,6 +126,8 @@ class Uc8279X4Driver : public PanelDriver {
   // released by powerOffBetweenFrames (the application calls it after an idle pause).
   bool supportsQuickRefresh() const override;
   void setQuickRefresh(QuickRefresh mode) override;
+  uint8_t quickFrames() const override;
+  bool setQuickFrames(uint8_t frames) override;
   void powerOffBetweenFrames(EpdBus& bus) override;
 
  private:
