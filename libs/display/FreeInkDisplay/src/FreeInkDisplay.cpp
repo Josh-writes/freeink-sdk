@@ -690,6 +690,10 @@ const char* FreeInkDisplay::quickShape() const { return _driver != nullptr ? _dr
 
 bool FreeInkDisplay::nextQuickShape() { return _driver != nullptr && _driver->nextQuickShape(); }
 
+uint16_t FreeInkDisplay::quickRateHz() const { return _driver != nullptr ? _driver->quickRateHz() : 0; }
+
+bool FreeInkDisplay::nextQuickRate() { return _driver != nullptr && _driver->nextQuickRate(); }
+
 bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();
 }

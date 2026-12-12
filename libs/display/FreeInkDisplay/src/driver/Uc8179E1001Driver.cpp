@@ -36,17 +36,18 @@ constexpr uint8_t CMD_LUTC = 0x20;  // VCOM, then 0x21 WW, 0x22 KW, 0x23 WK, 0x2
 constexpr uint8_t TSSET_FULL = 0x5A;
 constexpr uint8_t TSSET_PARTIAL = 0x6E;
 
-// Register waveform frames (about 30 ms each), the typing waveform behind QuickRefresh::Fast. Tested on a real unit
-// 2026-12-13 with the cell-block cursor: one phase of 8 frames (286 ms of waveform) greys each typed cell evenly and
-// is clearly cleaner than 6 (244 ms) at almost no visible cost; 4 (200 ms) was unusable. The two-phase shape needed
-// 10 (555 ms) for the same result. Clear frames (menus, the first frame after one) and a full refresh remove what
-// traces stay. 16 two-phase was the 3.0.5 Fast.
+// The typing waveform behind QuickRefresh::Fast: one phase of 24 frames at 200 Hz (PLL 0x0F), 120 ms of ink and
+// about 180 ms from DRF to idle. Tested on a real unit 2026-12-13 with the cell-block cursor: at 50 Hz one phase of
+// 8 frames (160 ms of ink) took 282 ms, and the same ink at 200 Hz 208 ms (the controller's fixed frames around the
+// waveform shrink with the frame period); at 200 Hz 24 frames stayed clean, 16 (80 ms) and 8 looked instant but too
+// ghosty. Two phases needed twice the time. Clear frames (menus, the first frame after one) and a full refresh
+// remove what traces stay. 16 two-phase frames at 50 Hz was the 3.0.5 Fast.
 #ifndef FREEINK_E1001_FAST_FRAMES
-#define FREEINK_E1001_FAST_FRAMES 8
+#define FREEINK_E1001_FAST_FRAMES 24
 #endif
 constexpr uint8_t kFastFrames = FREEINK_E1001_FAST_FRAMES;
-static_assert(FREEINK_E1001_FAST_FRAMES >= 6 && FREEINK_E1001_FAST_FRAMES <= 16 && FREEINK_E1001_FAST_FRAMES % 2 == 0,
-              "E1001 Fast waveforms run 6..16 frames (even)");
+static_assert(FREEINK_E1001_FAST_FRAMES >= 8 && FREEINK_E1001_FAST_FRAMES <= 64,
+              "E1001 Fast runs 8..64 frames at 200 Hz");
 
 uint8_t g_fastFrames = kFastFrames;   // setQuickFrames (test builds) changes it until restart
 uint8_t fastFrames() { return g_fastFrames; }
@@ -56,6 +57,14 @@ bool g_onePhase = true;
 
 bool g_fast = false;         // uc8179E1001SetFastWaveform
 bool g_modeChanged = false;  // the next fast update re-initialises with the other waveform
+// Fast's frame rate (PLL 0x30): 200 Hz; nextQuickRate (test builds) steps through the others. The Fast path writes
+// PLL; once it has, every other initialisation writes the controller's default (50 Hz) back, so Clear and full
+// refreshes run as the panel's own waveforms expect.
+constexpr uint8_t kRateCodes[] = {0x06, 0x08, 0x0B, 0x0D, 0x0E, 0x0F};
+constexpr uint16_t kRateHz[] = {50, 70, 100, 130, 150, 200};
+constexpr uint8_t kDefaultRateIdx = 5;   // 200 Hz
+uint8_t g_rateIdx = kDefaultRateIdx;
+bool g_rateTouched = false;
 #if FREEINK_E1001_TUNING
 bool g_wholeScan = false;    // uc8179E1001SetWholeScan: partial-window RAM writes, refresh outside PTIN
 #endif
@@ -111,6 +120,18 @@ class Uc8179E1001Driver : public PanelDriver {
   bool nextQuickShape() override {
     g_onePhase = !g_onePhase;
     g_modeChanged = true;  // reload on the next changed frame, never touch SPI during BUSY
+    return true;
+  }
+  uint16_t quickRateHz() const override { return kRateHz[g_rateIdx]; }
+  bool nextQuickRate() override {
+    const uint8_t next = static_cast<uint8_t>((g_rateIdx + 1) % (sizeof(kRateHz) / sizeof(kRateHz[0])));
+    // The same ink time at the new rate: frames x period stays as it was.
+    uint32_t frames = (static_cast<uint32_t>(g_fastFrames) * kRateHz[next] + kRateHz[g_rateIdx] / 2) / kRateHz[g_rateIdx];
+    if (frames < 2) frames = 2;
+    if (frames > 120) frames = 120;
+    g_fastFrames = static_cast<uint8_t>(frames);
+    g_rateIdx = next;
+    g_modeChanged = true;
     return true;
   }
   void powerOffBetweenFrames(EpdBus& bus) override {
@@ -183,6 +204,7 @@ class Uc8179E1001Driver : public PanelDriver {
     g_last.busyUs = idleUs - _triggeredUs;
     g_last.syncUs = syncedUs - idleUs;
     g_last.cycleUs = finishedUs - _startedUs;
+    g_last.rateHz = g_last.fast ? kRateHz[g_rateIdx] : 0;
     g_last.seq++;
   }
 
@@ -282,6 +304,9 @@ class Uc8179E1001Driver : public PanelDriver {
     }
   }
   void loadRegisterWaveform(EpdBus& bus) {
+    bus.cmd(0x30);  // PLL: the Fast frame rate
+    bus.data(kRateCodes[g_rateIdx]);
+    g_rateTouched = g_rateIdx != 0;
     bus.cmd(CMD_PSR);
     bus.data(0x3F);  // KW mode, LUT from registers
     bus.cmd(CMD_CDI);
@@ -296,6 +321,10 @@ class Uc8179E1001Driver : public PanelDriver {
   }
 
   void initCommon(EpdBus& bus) {
+    if (g_rateTouched) {  // a tuned Fast rate is not left for Clear or a full refresh
+      bus.cmd(0x30);
+      bus.data(kRateCodes[0]);
+    }
     bus.cmd(CMD_PSR);
     bus.data(0x1F);  // KW mode, OTP LUT, scan up, shift right
     bus.cmd(CMD_PWR);
@@ -373,7 +402,7 @@ class Uc8179E1001Driver : public PanelDriver {
     bus.data(y & 0xFF);
     bus.data(ye >> 8);
     bus.data(ye & 0xFF);
-    bus.data(0x01);
+    bus.data(0x01);  // PT_SCAN: all rows (scanning only the window's rows was no faster, 2026-12-13)
   }
 
   // Flashing refresh: OLD plane = complement of the new frame, so every pixel is driven.
@@ -443,7 +472,7 @@ void uc8179E1001SetFastWaveform(bool fast) {
 }
 
 bool uc8179E1001SetFastFrames(uint8_t frames) {
-  if (frames < 4 || frames > 24 || (frames & 1)) return false;
+  if (frames < 2 || frames > 120) return false;   // test builds tune it; frames x period is the ink time
   if (frames != g_fastFrames) {
     g_fastFrames = frames;
     g_modeChanged = true;  // reload on the next changed frame, never touch SPI during BUSY

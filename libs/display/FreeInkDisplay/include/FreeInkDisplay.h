@@ -214,6 +214,8 @@ class FreeInkDisplay {
   bool setQuickFrames(uint8_t frames);    // test builds: the Fast waveform's frame count, until restart
   const char* quickShape() const;         // PanelDriver::quickShape (nullptr = no choice)
   bool nextQuickShape();                  // test builds: the next Fast waveform shape, until restart
+  uint16_t quickRateHz() const;           // PanelDriver::quickRateHz (0 = not tunable)
+  bool nextQuickRate();                   // test builds: the next Fast frame rate, until restart
   // True when the selected driver can use an ordinary deferred B/W refresh as
   // the base for a following grayscale pass.
   bool supportsAsyncGrayscaleBase() const;

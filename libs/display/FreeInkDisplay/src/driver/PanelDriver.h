@@ -68,6 +68,10 @@ class PanelDriver {
   // choice; nextQuickShape switches to the next one until restart.
   virtual const char* quickShape() const { return nullptr; }
   virtual bool nextQuickShape() { return false; }
+  // The Fast waveform's frame rate in Hz (0 = not tunable) and the next one (test builds, until restart). The driver
+  // rescales the frame count so the ink is driven as long as before.
+  virtual uint16_t quickRateHz() const { return 0; }
+  virtual bool nextQuickRate() { return false; }
 
   // --- core paint path (load RAM + refresh) ---
   virtual void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) = 0;
