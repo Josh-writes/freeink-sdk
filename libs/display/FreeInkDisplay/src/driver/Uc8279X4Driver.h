@@ -122,8 +122,24 @@ class Uc8279X4Driver : public PanelDriver {
   // absolute AA path self-cleans per page). The pure-B/W menu keeps its Half
   // scrub because it arrives through display()/displayStart, not this entry.
   void displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) override;
+  // Quick refresh (QuickRefresh.h): the ZHX glass of the X4 Pro only. The rails it holds between refreshes are
+  // released by powerOffBetweenFrames (the application calls it after an idle pause).
+  bool supportsQuickRefresh() const override;
+  void setQuickRefresh(QuickRefresh mode) override;
+  void powerOffBetweenFrames(EpdBus& bus) override;
 
  private:
+  // Starts one short-waveform refresh of the rows that changed since the last frame. False when nothing changed.
+  bool typingRefresh(EpdBus& bus, const uint8_t* fb);
+  void typingRemember(const uint8_t* fb);
+  // Rows first..last of the framebuffer into a RAM plane while PTIN/PTL hold that window (rows-only data).
+  void streamRows(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb, uint16_t first, uint16_t last);
+  uint8_t* _typPrev = nullptr;    // the last frame sent, to find the changed rows (PSRAM)
+  bool _typPrevValid = false;
+  bool _pendingTyping = false;
+  bool _typRowsData = false;      // this refresh sent only its window's rows: the OLD sync does the same
+  uint16_t _typFirst = 0, _typLast = 0;
+  uint32_t _typDrfUs = 0;
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
   void initController(EpdBus& bus);
@@ -188,5 +204,17 @@ class Uc8279X4Driver : public PanelDriver {
 };
 
 PanelDriver& uc8279X4Driver();
+
+// The last quick refresh, for the application's timing log: changed rows, window height (first to last changed row),
+// driver work before DRF, DRF to finish and the OLD-plane sync after it (ms), and whether it used the short waveform.
+struct Uc8279X4QuickStats {
+  uint16_t rows = 0;
+  uint16_t span = 0;
+  uint16_t setupMs = 0;
+  uint16_t busyMs = 0;
+  uint16_t syncMs = 0;
+  bool usedShort = false;
+};
+const Uc8279X4QuickStats& uc8279X4QuickStats();
 
 }  // namespace freeink

@@ -213,6 +213,52 @@ constexpr GrayBank kQualityBank = makeQualityBank();
 // absolute planes send dark gray as (DTM1, DTM2) = (0, 1), which selects 0x22.
 constexpr uint8_t kQualityLutReg[5] = {0x20, 0x21, 0x23, 0x22, 0x24};
 
+// Quick refresh (QuickRefresh.h): a short B/W waveform over the rows that changed, for typing. Tested on the ZHX
+// glass of the X4 Pro only (see quickGlassOk).
+constexpr uint8_t kQuickFramesFast = 8;    // faint ghosts, "almost instant"
+constexpr uint8_t kQuickFramesClear = 14;  // very clean
+constexpr uint8_t kQuickPll = 0x0F;        // stock's own value for its text AA waveform; the B/W default is 0x0E
+struct QuickState {
+  QuickRefresh mode = QuickRefresh::Off;
+  Uc8279X4QuickStats stats;
+};
+QuickState g_quick;
+
+bool quickGlassOk() {
+  const uint8_t v = BoardConfig::ACTIVE.displayControllerVariant;
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro && v >= 0x67 && v <= 0x69;
+}
+
+uint8_t quickFrames() { return g_quick.mode == QuickRefresh::Clear ? kQuickFramesClear : kQuickFramesFast; }
+
+// The short B/W waveform: one phase of `frames` frames. Only pixels that change are driven (0x22 old black -> new
+// white on VSL, 0x23 old white -> new black on VSH; rails per the X3/X4 UC8279 tables: 1 = VSH, 2 = VSL); VCOM, WW
+// and BB stay at VSS, so unchanged pixels see no drive. Same 7-byte group layout as kXtfPreBwMid.
+void loadQuickLuts(EpdBus& bus) {
+  const uint8_t rail[5] = {0, 0, 2, 1, 0};  // VCOM, WW, BW, WB, BB
+  uint8_t lut[PREBW_LUT_LEN];
+  for (uint8_t i = 0; i < 5; i++) {
+    memset(lut, 0, sizeof(lut));
+    lut[0] = 0x01;
+    lut[1] = static_cast<uint8_t>((rail[i] << 6) | (quickFrames() & 0x3F));
+    lut[5] = 0x01;
+    lut[6] = 0x01;
+    bus.cmd(static_cast<uint8_t>(0x20 + i));
+    bus.data(lut, sizeof(lut));
+  }
+}
+
+// Dark mode and dark pictures stay on the stock waveform (the Sticky's rule: the short waveform is for text on white).
+bool mostlyBlack(const uint8_t* fb, uint16_t wb, uint16_t h) {
+  uint32_t black = 0, total = 0;
+  for (uint16_t y = 0; y < h; y += 4) {
+    const uint8_t* row = fb + static_cast<uint32_t>(y) * wb;
+    for (uint16_t x = 0; x < wb; x++) black += row[x] == 0x00;
+    total += wb;
+  }
+  return black * 2 > total;
+}
+
 }  // namespace
 
 const Uc8279X4Config& uc8279X4DefaultConfig() {
@@ -309,6 +355,9 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
   }
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
+  if (_typPrev == nullptr) _typPrev = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  _typPrevValid = false;
+  _pendingTyping = false;
 }
 
 void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
@@ -436,6 +485,16 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     bus.cmd(CMD_PARTIAL_OUT);
   }
 
+  // Quick refresh: the short waveform for an ordinary Fast frame on a synced baseline (not a window request, not
+  // the first frame after grayscale, not a mostly black frame).
+  _pendingTyping = false;
+  g_quick.stats.usedShort = false;
+  if (fast && g_quick.mode != QuickRefresh::Off && !paintDestination && !_redriveAfterGray && !_winActive && fb != nullptr &&
+      _typPrev != nullptr && !mostlyBlack(fb, _wb, _h)) {
+    return typingRefresh(bus, fb);
+  }
+  typingRemember(fb);
+
   streamPlane(bus, CMD_DTM2, fb);
   if (!fast) {
     if (scrub) {
@@ -458,8 +517,141 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   startBwRefresh(bus, fast);
   _pendingPartial = fast;
   _pendingTurnOff = turnOff;
+  // Quick refresh keeps the panel powered after a Fast refresh; the application powers it down once idle.
+  if (fast && g_quick.mode != QuickRefresh::Off) _pendingTurnOff = false;
+  _typDrfUs = micros();
   _pendingRefresh = true;
   return true;
+}
+
+void Uc8279X4Driver::typingRemember(const uint8_t* fb) {
+  if (_typPrev == nullptr || fb == nullptr) return;
+  memcpy(_typPrev, fb, _bufferSize);
+  _typPrevValid = true;
+}
+
+// With PTIN and a PTL window active, the controller takes DTM data for the window only (UC81xx partial mode), so the
+// rows first..last go in, whole width, in streamPlane's byte convention. Forward row order only (typingRefresh does not
+// use rows-only data with FREEINK_UC8279X4_ROWREV).
+void Uc8279X4Driver::streamRows(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb, uint16_t first, uint16_t last) {
+  uint8_t row[128];
+  const uint16_t wb = _wb <= sizeof(row) ? _wb : sizeof(row);
+  static const uint8_t kBitRev[16] = {0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE, 0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF};
+  bus.cmd(ramCmd);
+  auto txn = bus.beginTxn();
+  for (uint16_t y = first; y <= last; y++) {
+    const uint8_t* src = fb + static_cast<uint32_t>(y) * _wb;
+    if (FREEINK_UC8279X4_XMIRROR) {
+      for (uint16_t i = 0; i < wb; i++) {
+        const uint8_t m = src[wb - 1 - i];
+        row[i] = static_cast<uint8_t>((kBitRev[m & 0x0F] << 4) | kBitRev[m >> 4]);
+      }
+      txn.writeBytes(row, wb);
+    } else {
+      txn.writeBytes(src, wb);
+    }
+  }
+}
+
+bool Uc8279X4Driver::typingRefresh(EpdBus& bus, const uint8_t* fb) {
+  const uint32_t setupStartUs = micros();
+  // Changed rows against the last frame sent (whole panel when that copy is not valid).
+  int first = 0, last = _h - 1;
+  uint16_t changed = _h;
+  if (_typPrevValid) {
+    first = -1;
+    changed = 0;
+    for (uint16_t y = 0; y < _h; y++) {
+      const uint32_t off = static_cast<uint32_t>(y) * _wb;
+      if (memcmp(fb + off, _typPrev + off, _wb) != 0) {
+        if (first < 0) first = y;
+        last = y;
+        changed++;
+      }
+    }
+  }
+  g_quick.stats.rows = changed;
+  if (first < 0) return false;  // nothing changed: no refresh, nothing pending
+  typingRemember(fb);
+
+  // Rows-only data (forward row order only): the NEW plane goes in for the changed rows alone, and the OLD sync
+  // after the refresh does the same. With reversed rows the NEW plane goes whole (OLD already holds the frame on
+  // the glass, synced after every refresh).
+  _typRowsData = !FREEINK_UC8279X4_ROWREV;
+  _typFirst = static_cast<uint16_t>(first);
+  _typLast = static_cast<uint16_t>(last);
+  g_quick.stats.span = static_cast<uint16_t>(last - first + 1);
+  if (!_typRowsData) streamPlane(bus, CMD_DTM2, fb);
+
+  // The stock external-LUT order on this controller (runGrayscalePrecondition / displayGray): window, PSR REG=1,
+  // PFS, gate scan, CDI, CCSET, TSSET, PLL, the five LUTs, PON, PSR again (only post-PON writes latch), DRF.
+  const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
+  const uint16_t yStart = static_cast<uint16_t>(_cfg.gateOffset + first);
+  const uint16_t yEnd = static_cast<uint16_t>(_cfg.gateOffset + last);
+  bus.cmd(CMD_PARTIAL_IN);
+  bus.cmd(CMD_PARTIAL_WINDOW);
+  bus.data(0x00);
+  bus.data(0x00);
+  bus.data(static_cast<uint8_t>(xEnd >> 8));
+  bus.data(static_cast<uint8_t>(xEnd | 0x07));
+  bus.data(static_cast<uint8_t>(yStart >> 8));
+  bus.data(static_cast<uint8_t>(yStart & 0xFF));
+  bus.data(static_cast<uint8_t>(yEnd >> 8));
+  bus.data(static_cast<uint8_t>(yEnd & 0xFF));
+  bus.data(0x01);
+  if (_typRowsData) streamRows(bus, CMD_DTM2, fb, _typFirst, _typLast);  // inside the window just set
+  bus.cmd(CMD_PANEL_SETTING);
+  bus.data(_cfg.psr0);  // REG=1: the external tables below
+  bus.data(_cfg.psr1);
+  bus.cmd(CMD_PFS);
+  bus.data(_cfg.pfs);
+  bus.cmd(CMD_GATE_SCAN);
+  bus.data(_cfg.gateScan);
+  bus.cmd(CMD_VCOM_DATA_INTERVAL);
+  bus.data(_cfg.cdiBwFast);
+  bus.cmd(CMD_CCSET);
+  bus.data(_cfg.ccset);
+  bus.cmd(CMD_TSSET);
+  bus.data(_cfg.tssetFast);
+  if (!BoardConfig::isX4Classic()) {
+    bus.cmd(CMD_PLL);
+    bus.data(kQuickPll);
+  }
+  loadQuickLuts(bus);
+  powerOnIfNeeded(bus, " 8279x4_typ_PON");
+  bus.cmd(CMD_PANEL_SETTING);
+  bus.data(_cfg.psr0);
+  bus.data(_cfg.psr1);
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  _typDrfUs = micros();
+  g_quick.stats.setupMs = static_cast<uint16_t>((_typDrfUs - setupStartUs + 500) / 1000);
+  {
+    const int8_t busyPin = bus.pins().busy;
+    const unsigned long t0 = millis();
+    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
+  }
+  g_quick.stats.usedShort = true;
+  _pendingTyping = true;
+  _pendingPartial = true;
+  _pendingTurnOff = false;  // held; powerOffBetweenFrames after an idle pause
+  _pendingRefresh = true;
+  return true;
+}
+
+void Uc8279X4Driver::powerOffBetweenFrames(EpdBus& bus) {
+  if (!_isScreenOn) return;
+  bus.waitBusy(" 8279x4_idle_ready");
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8279x4_idle_POF");
+  _isScreenOn = false;
+}
+
+bool Uc8279X4Driver::supportsQuickRefresh() const { return quickGlassOk(); }
+
+void Uc8279X4Driver::setQuickRefresh(QuickRefresh mode) {
+  // Leaving quick refresh: the rails it held are released by the application's idle power-off, or by the next
+  // stock refresh.
+  g_quick.mode = quickGlassOk() ? mode : QuickRefresh::Off;
 }
 
 void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
@@ -557,11 +749,24 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   _pendingRefresh = false;
 
   bus.waitRefreshComplete(" 8279x4_DRF");
+  if (_pendingPartial) g_quick.stats.busyMs = static_cast<uint16_t>((micros() - _typDrfUs + 500) / 1000);
+  // The short waveform ran at its own PLL: back to the stock rate for the built-in refreshes.
+  if (_pendingTyping && !BoardConfig::isX4Classic() && kQuickPll != _cfg.pll) {
+    bus.cmd(CMD_PLL);
+    bus.data(_cfg.pll);
+  }
+  const bool rowsSync = _pendingTyping && _typRowsData;
+  _pendingTyping = false;
+  _typRowsData = false;
+  const uint32_t syncStartUs = micros();
+  // Rows-only data: the OLD plane takes the same rows while the window is still active; the rest already matches.
+  if (rowsSync) streamRows(bus, CMD_DTM1, fb, _typFirst, _typLast);
   if (_pendingPartial) bus.cmd(CMD_PARTIAL_OUT);
 
   // Sync the OLD plane (0x10) with the just-displayed frame so the NEXT partial
   // diffs against it (same ghosting management as the UC8179 sibling).
-  streamPlane(bus, CMD_DTM1, fb);
+  if (!rowsSync) streamPlane(bus, CMD_DTM1, fb);
+  g_quick.stats.syncMs = static_cast<uint16_t>((micros() - syncStartUs + 500) / 1000);
   _oldPlaneValid = true;
   _needFullClear = false;
 
@@ -710,6 +915,7 @@ void Uc8279X4Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, cons
 
 void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                  bool factoryMode) {
+  _typPrevValid = false;  // the glass no longer matches the last B/W frame: next short refresh covers the whole panel
   if (_textAa.active()) {
     if (!_textAa.compose()) { _textAa.invalidate(); _needFullClear = true; return; }
     bus.waitBusy("8279 text ready");
@@ -1001,5 +1207,7 @@ PanelDriver& uc8279X4Driver() {
   static Uc8279X4Driver instance(uc8279X4ActiveConfig());
   return instance;
 }
+
+const Uc8279X4QuickStats& uc8279X4QuickStats() { return g_quick.stats; }
 
 }  // namespace freeink

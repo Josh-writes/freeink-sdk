@@ -18,6 +18,7 @@
 
 #include "../src/bus/EpdBus.h"
 #include "GrayscaleCapabilities.h"
+#include "QuickRefresh.h"
 
 namespace freeink {
 
@@ -204,6 +205,11 @@ class FreeInkDisplay {
   // bus/render lock as drawing, after ALL grayscale uploads and cleanup.
   // Completes pending refreshes, then powers down analog circuitry, not RAM.
   void powerOffBetweenFrames();
+  // Quick (typing-speed) B/W refresh, see QuickRefresh.h. supportsQuickRefresh() is true when the selected driver
+  // and panel have a tested short waveform; setQuickRefresh() is ignored otherwise. With a mode other than Off the
+  // driver keeps its rails powered after a Fast refresh until powerOffBetweenFrames().
+  bool supportsQuickRefresh() const;
+  void setQuickRefresh(QuickRefresh mode);
   // True when the selected driver can use an ordinary deferred B/W refresh as
   // the base for a following grayscale pass.
   bool supportsAsyncGrayscaleBase() const;

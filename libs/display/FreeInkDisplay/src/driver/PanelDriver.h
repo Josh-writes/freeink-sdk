@@ -15,6 +15,7 @@
 #include <Arduino.h>
 
 #include "../../include/GrayscaleCapabilities.h"
+#include "../../include/QuickRefresh.h"
 #include "../bus/EpdBus.h"
 
 namespace freeink {
@@ -55,6 +56,10 @@ class PanelDriver {
   // Called only after the host's complete frame (including grayscale) finishes.
   // Retain controller RAM and the partial-refresh baseline; never reset/sleep.
   virtual void powerOffBetweenFrames(EpdBus& bus) { (void)bus; }
+  // Quick (typing-speed) B/W refresh, see QuickRefresh.h. A driver that supports it holds its rails between Fast
+  // frames while the mode is not Off; powerOffBetweenFrames() then releases them.
+  virtual bool supportsQuickRefresh() const { return false; }
+  virtual void setQuickRefresh(QuickRefresh mode) { (void)mode; }
 
   // --- core paint path (load RAM + refresh) ---
   virtual void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) = 0;

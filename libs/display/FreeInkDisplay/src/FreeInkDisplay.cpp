@@ -663,12 +663,23 @@ void FreeInkDisplay::syncPendingAsync() {
 }
 
 void FreeInkDisplay::powerOffBetweenFrames() {
+  if (!_driver) return;
 #if FREEINK_DEVICE_PICCO
-  if (!_driver || !BoardConfig::isPicco()) return;
+  const bool picco = BoardConfig::isPicco();
+#else
+  const bool picco = false;
+#endif
+  // Picco's idle power policy, or a driver holding its rails for quick refresh.
+  if (!picco && !_driver->supportsQuickRefresh()) return;
   DisplayPmLock pmLock;
   waitRefreshComplete();
   _driver->powerOffBetweenFrames(_bus);
-#endif
+}
+
+bool FreeInkDisplay::supportsQuickRefresh() const { return _driver != nullptr && _driver->supportsQuickRefresh(); }
+
+void FreeInkDisplay::setQuickRefresh(QuickRefresh mode) {
+  if (_driver) _driver->setQuickRefresh(mode);
 }
 
 bool FreeInkDisplay::supportsAsyncRefresh() const {
