@@ -78,7 +78,7 @@ int main(int argc, char** argv) {
     // Quick refresh (QuickRefresh): both RAM planes whole before every frame (windowed RAM writes scrambled this
     // controller), the short waveform with the rails held, the vendor partial for Clear 0 and for a dark frame.
     auto& d = static_cast<Ssd1677Driver&>(ssd1677Driver());
-    assert(d.supportsQuickRefresh() && d.quickFrames() == 30 && d.quickClearFrames() == 40);
+    assert(d.supportsQuickRefresh() && d.quickFrames() == 22 && d.quickClearFrames() == 40);
     EpdBus bus;
     d.begin(bus);
     Bytes a(48000, 0xFF), b(a), c(a), e(a), dark(48000, 0x00);
@@ -91,9 +91,9 @@ int main(int argc, char** argv) {
     assert(d.displayStart(bus, b.data(), a.data(), RefreshMode::Fast, true));   // turnOff: the rails stay up anyway
     assert(*lastData(bus, 0x24) == b && *lastData(bus, 0x26) == a && "BW = new, RED = previous, both whole");
     const Bytes* lut = lastData(bus, 0x32);
-    assert(lut && lut->size() == 105 && (*lut)[50] == 30 && (*lut)[51] == 1);
+    assert(lut && lut->size() == 105 && (*lut)[50] == 22 && (*lut)[51] == 1);
     for (const auto& w : bus.writes) assert(!(w.command == 0x22 && w.bytes == Bytes({0xB0})) && "OTP already loaded");
-    assert(*lastData(bus, 0x22) == Bytes({0x0C}) && d._isScreenOn && ssd1677LastQuickFrames() == 30);
+    assert(*lastData(bus, 0x22) == Bytes({0x0C}) && d._isScreenOn && ssd1677LastQuickFrames() == 22);
     d.displayFinish(bus, b.data());
     assert(d._isScreenOn && "rails held between quick frames");
     bus.clear();

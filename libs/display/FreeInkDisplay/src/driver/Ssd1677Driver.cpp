@@ -62,13 +62,15 @@ constexpr uint8_t SCAN_TB_FLIP = 0x01;        // OR into the scan byte for mirro
 // voltages, and the rails stay up between frames (bare 0x0C) until the app calls powerOffBetweenFrames. Both RAM
 // planes are written whole before every refresh, BW = the new frame and RED = the previous one, as the stock path
 // does: every windowed RAM write on this controller (T3, T4, T10) made the text jump, smear or the menus scramble.
-// 30 frames (FR 0x88, about 5 ms each, ~180 ms busy) wrote "way faster, looks good, barely noticeable" ghosting (T5,
-// T9b key p50 460 ms vs ~1.1 s stock). Clear = the same waveform with more frames, 0 = the vendor partial (stock).
+// Frames run at FR 0x88, about 5 ms each. Tuned on the device 2026-12-13 (3.0.6, rails held, 40 MHz SPI): Fast 22
+// frames, a lone key ~190 ms to idle (busy 143, push 28), light but manageable ghosting; 14 (145 ms) was too ghosty.
+// Clear 40 (~306 ms) and 30 (~220 ms) left none. Clear = the same waveform with more frames, 0 = the vendor partial
+// (stock, ~770 ms). The glass sets the limit: the X4 Pro's UC8279 glass is clean at 8 frames.
 #ifndef FREEINK_STICKY_FAST_FRAMES
-#define FREEINK_STICKY_FAST_FRAMES 30
+#define FREEINK_STICKY_FAST_FRAMES 22
 #endif
 #ifndef FREEINK_STICKY_CLEAR_FRAMES
-#define FREEINK_STICKY_CLEAR_FRAMES 40   // not yet tuned on the device
+#define FREEINK_STICKY_CLEAR_FRAMES 40
 #endif
 QuickRefresh g_quickMode = QuickRefresh::Off;
 uint8_t g_quickFast = FREEINK_STICKY_FAST_FRAMES;     // setQuickFrames (test builds) changes it until restart
