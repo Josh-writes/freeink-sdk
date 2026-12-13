@@ -34,7 +34,9 @@ bool uc8179E1001SetFastFrames(uint8_t frames);  // accepts 2..120 (test builds; 
 uint8_t uc8179E1001FastFrames();
 // Clear's frames (setQuickClearFrames): 2..200 at the register rate, or 0 for the panel's own partial waveform.
 bool uc8179E1001SetClearFrames(uint8_t frames);
-// Clear's default frames at 200 Hz (test builds tune it).
+// Clear's default frames at 200 Hz: one phase of 40 (200 ms of ink, about 250 ms from DRF to idle). Tested on a
+// real unit 2026-12-13 as the writing waveform (Refresh: Clear) with the cell-block cursor: 40 left no visible
+// ghosting; 32 and below left traces. Fast (24) is the slightly ghosting, faster choice.
 #ifndef FREEINK_E1001_CLEAR_FRAMES
 #define FREEINK_E1001_CLEAR_FRAMES 40
 #endif
