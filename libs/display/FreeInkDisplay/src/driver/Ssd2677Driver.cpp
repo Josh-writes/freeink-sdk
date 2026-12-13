@@ -120,7 +120,7 @@ QuickRefresh g_quickMode = QuickRefresh::Off;
 #define FREEINK_STICKY2677_FAST_FRAMES 7    // device test 2026-12-13: 7 is the fewest with light ghosting (push ~220 ms)
 #endif
 #ifndef FREEINK_STICKY2677_CLEAR_FRAMES
-#define FREEINK_STICKY2677_CLEAR_FRAMES 0   // the OTP fast waveform; not yet tuned on the device
+#define FREEINK_STICKY2677_CLEAR_FRAMES 12  // device test 2026-12-13: fewest with no ghosting (push ~320 ms; OTP ~480)
 #endif
 uint8_t g_quickFast = FREEINK_STICKY2677_FAST_FRAMES;
 uint8_t g_quickClear = FREEINK_STICKY2677_CLEAR_FRAMES;
