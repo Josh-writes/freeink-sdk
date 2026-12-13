@@ -100,6 +100,44 @@ inline int lutCount(uint8_t v) {
   return n;
 }
 
+// The inverse of lutCount (0..63).
+inline uint8_t lutCountByte(uint8_t n) {
+  static constexpr uint8_t bits[6] = {4, 7, 6, 1, 0, 3};
+  uint8_t v = 0xFF;
+  for (int i = 0; i < 6; ++i)
+    if ((n >> i) & 1) v = static_cast<uint8_t>(v & ~(1u << bits[i]));
+  return v;
+}
+
+// Quick refresh on the Sticky's SSD2677 (QuickRefresh; MicroSlate 3.0.6, first device test 2026-12-13). Stock fast
+// on this Sticky: power on ~90 ms, OTP fast waveform 408 ms, power off ~150 ms, per key. Fast here is the Picco
+// SE0400NQW47's own mode3 table (one phase: changing pixels driven white or black, then one settle frame, factory
+// VCOM and levels) with its drive frames set, uploaded once while typing, rails held between frames. Clear: the same
+// table with more frames, or 0 = the OTP fast waveform with the rails held. The frame rate is register 0x30 (Sticky
+// init 0x08); test builds can step it (nextQuickRate). Hz labels follow the UC8179's PLL table: unverified here.
+QuickRefresh g_quickMode = QuickRefresh::Off;
+#ifndef FREEINK_STICKY2677_FAST_FRAMES
+#define FREEINK_STICKY2677_FAST_FRAMES 10   // mode3's own count; not yet tuned on the device
+#endif
+#ifndef FREEINK_STICKY2677_CLEAR_FRAMES
+#define FREEINK_STICKY2677_CLEAR_FRAMES 0   // the OTP fast waveform; not yet tuned on the device
+#endif
+uint8_t g_quickFast = FREEINK_STICKY2677_FAST_FRAMES;
+uint8_t g_quickClear = FREEINK_STICKY2677_CLEAR_FRAMES;
+constexpr uint8_t kRateCodes[] = {0x08, 0x0B, 0x0D, 0x0E, 0x0F};
+constexpr uint16_t kRateHz[] = {70, 100, 130, 150, 200};
+uint8_t g_rateIdx = 0;   // 0 = the Sticky init's own 0x08
+uint8_t g_lastQuickFrames = 0;   // ssd2677LastQuickFrames
+
+void buildQuickLut(uint8_t out[LUT_LEN], uint8_t frames) {
+  memcpy(out, lut_picco_se0400_mode3, LUT_LEN);
+  const uint8_t stock = lutCountByte(10);
+  for (unsigned t = 0; t < 6; ++t) {
+    uint8_t& len = out[7 + t * 88 + 3];   // group 0, phase 0: the drive
+    if (len == stock) len = lutCountByte(frames);
+  }
+}
+
 }  // namespace
 
 int ssd2677LutDose(const unsigned char* lut, unsigned table) {
@@ -131,6 +169,37 @@ PanelGeometry Ssd2677Driver::geometry() const {
   return {w, h, static_cast<uint16_t>(w / 8), static_cast<uint32_t>(w / 8) * h};
 }
 
+uint8_t ssd2677LastQuickFrames() { return g_lastQuickFrames; }
+
+bool Ssd2677Driver::supportsQuickRefresh() const { return isSticky(); }
+void Ssd2677Driver::setQuickRefresh(QuickRefresh mode) { g_quickMode = mode; }
+uint8_t Ssd2677Driver::quickFrames() const { return isSticky() ? g_quickFast : 0; }
+bool Ssd2677Driver::setQuickFrames(uint8_t frames) {
+  if (!isSticky() || frames < 2 || frames > 63) return false;
+  g_quickFast = frames;
+  return true;
+}
+int16_t Ssd2677Driver::quickClearFrames() const { return isSticky() ? g_quickClear : -1; }
+bool Ssd2677Driver::setQuickClearFrames(uint8_t frames) {
+  if (!isSticky() || frames == 1 || frames > 63) return false;
+  g_quickClear = frames;
+  return true;
+}
+uint16_t Ssd2677Driver::quickRateHz() const { return isSticky() ? kRateHz[g_rateIdx] : 0; }
+bool Ssd2677Driver::nextQuickRate() {
+  if (!isSticky()) return false;
+  const uint8_t next = static_cast<uint8_t>((g_rateIdx + 1) % (sizeof(kRateHz) / sizeof(kRateHz[0])));
+  auto rescale = [&](uint8_t n) {   // the same ink time at the new rate
+    const uint32_t f = (static_cast<uint32_t>(n) * kRateHz[next] + kRateHz[g_rateIdx] / 2) / kRateHz[g_rateIdx];
+    return static_cast<uint8_t>(f < 2 ? 2 : f > 63 ? 63 : f);
+  };
+  g_quickFast = rescale(g_quickFast);
+  if (g_quickClear) g_quickClear = rescale(g_quickClear);
+  g_rateIdx = next;
+  _quickLut = 0;   // rewrite the rate with the next table
+  return true;
+}
+
 void Ssd2677Driver::initPanel(EpdBus& bus) {
   if (isSticky()) {
     // Stock reset: RST low 20 ms, then 10 ms before talking to the panel.
@@ -158,6 +227,7 @@ void Ssd2677Driver::initPanel(EpdBus& bus) {
   _needsPowerOn = true;
   _latchedWaveform = 0;
   _imageRetained = false;
+  _quickLut = 0;   // reset drops the uploaded table and the frame rate
 }
 
 // Sticky: select the OTP waveform for the next frame (stock
@@ -215,9 +285,44 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     // Differential refresh needs a real previous frame. On allocation failure,
     // send old == new with the full waveform so black pixels can still clear.
     const bool fast = mode == RefreshMode::Fast && _old != nullptr;
+    const bool quick = fast && g_quickMode != QuickRefresh::Off;
+    const uint8_t frames = !quick ? 0 : g_quickMode == QuickRefresh::Fast ? g_quickFast : g_quickClear;
+    // A mostly black frame (dark mode) keeps the OTP waveform: short drives are untested light-on-dark.
+    uint32_t blackBytes = 0;
+    if (frames)
+      for (uint32_t i = 0; i < geometry().bufferSize; i += 8) blackBytes += fb[i] == 0x00;
+    g_lastQuickFrames = 0;
+    if (frames && blackBytes * 2 <= geometry().bufferSize / 8) {
+      // A latched OTP waveform is cleared by reset + init before a RAM table runs (as for the AA pass).
+      if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
+      sendPacked(bus, _old, fb);
+      const uint16_t key = static_cast<uint16_t>(frames | (g_rateIdx << 8));
+      if (_quickLut != key) {
+        if (g_rateIdx != 0) {
+          bus.cmd(0x30);   // frame rate (initPanel writes the Sticky's own 0x08 back)
+          bus.data(kRateCodes[g_rateIdx]);
+        }
+        uint8_t lut[LUT_LEN];
+        buildQuickLut(lut, frames);
+        bus.cmd(CMD_LUT);
+        bus.data(lut, LUT_LEN);
+        _quickLut = key;
+      }
+      powerOn(bus);   // blocking only for the first frame after a power-down or init
+      bus.cmd(CMD_REFRESH);
+      bus.data(0x00);
+      bus.waitRefreshComplete("quick refresh");
+      _latchedWaveform = LATCH_REINIT;   // the next OTP latch re-runs init
+      g_lastQuickFrames = frames;
+      memcpy(_old, fb, geometry().bufferSize);
+      _needsInitialFull = false;
+      return;
+    }
     latchOtpWaveform(bus, fast ? OTP_FAST_ROOM : OTP_FULL_ROOM);
     sendPacked(bus, fast ? _old : fb, fb);
-    powerAndRefresh(bus, !fast || turnOff);
+    // Quick refresh holds the rails between fast frames whatever turnOff says (MicroSlate asks for it on every
+    // refresh); the app powers the panel down after an idle pause (powerOffBetweenFrames).
+    powerAndRefresh(bus, !fast || (turnOff && !quick));
     if (_old) memcpy(_old, fb, geometry().bufferSize);
     _needsInitialFull = false;
     return;

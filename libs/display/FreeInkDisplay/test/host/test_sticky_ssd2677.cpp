@@ -25,6 +25,14 @@ static const Bytes* lastData(const EpdBus& bus, uint8_t command) {
   return nullptr;
 }
 
+// A 535-byte LUT's 6-bit count (Ssd2677Luts.h): value bits 0..5 on byte bits 4,7,6,1,0,3, active-low.
+static int lutCount(uint8_t v) {
+  static const uint8_t bits[6] = {4, 7, 6, 1, 0, 3};
+  int n = 0;
+  for (int i = 0; i < 6; ++i) n |= ((~v >> bits[i]) & 1) << i;
+  return n;
+}
+
 static int count(const EpdBus& bus, uint8_t command) {
   int n = 0;
   for (const auto& w : bus.writes) n += w.command == command;
@@ -289,6 +297,49 @@ int main(int argc, char** argv) {
   bus.clear();
   s.deepSleep(bus);
   assert(bus.writes.size() >= 2 && bus.writes.front().command == 0x02 && *lastData(bus, 0x07) == Bytes({0xA5}));
-  std::printf("Sticky SSD2677: probe, init, OTP latch, packing, row order, power, gray4 and AA passed\n");
+
+  // Quick refresh (QuickRefresh): Fast uploads the mode3 table with its drive frames once, after an init that
+  // clears the OTP latch, then each frame is data + refresh with the rails held, whatever turnOff says.
+  s.begin(bus);
+  s.display(bus, white.data(), nullptr, RefreshMode::Full, false);
+  assert(s.supportsQuickRefresh() && s.quickFrames() == 10 && s.quickClearFrames() == 0);
+  s.setQuickRefresh(QuickRefresh::Fast);
+  assert(s.setQuickFrames(6));
+  page[0] = 0x0F;
+  bus.clear();
+  s.display(bus, page.data(), nullptr, RefreshMode::Fast, true);
+  assert(count(bus, 0xE6) == 0 && count(bus, 0x00) == 1 && "init clears the OTP latch, no latch");
+  lut = lastData(bus, 0x20);
+  assert(lut && lut->size() == 535);
+  Bytes mode3(lut_picco_se0400_mode3, lut_picco_se0400_mode3 + 535);
+  for (unsigned t = 0; t < 5; ++t) assert(lutCount((*lut)[7 + t * 88 + 3]) == 6 && "drive frames in every table");
+  for (size_t i = 0; i < 535; ++i)
+    if ((i - 7) % 88 != 3 || i < 7) assert((*lut)[i] == mode3[i] && "otherwise the stock mode3 table");
+  assert(count(bus, 0x02) == 0 && count(bus, 0x12) == 1 && ssd2677LastQuickFrames() == 6 && "rails held");
+  page[1] = 0x0F;
+  bus.clear();
+  s.display(bus, page.data(), nullptr, RefreshMode::Fast, true);
+  assert(count(bus, 0x00) == 0 && count(bus, 0x20) == 0 && count(bus, 0x04) == 0 && count(bus, 0x12) == 1 &&
+         "next key: data and refresh only");
+  // The frame rate goes out with the next table; Clear 0 is the OTP fast waveform with the rails held.
+  assert(s.nextQuickRate() && s.quickRateHz() == 100);
+  page[2] = 0x0F;
+  bus.clear();
+  s.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  assert(*lastData(bus, 0x30) == Bytes({0x0B}) && count(bus, 0x20) == 1);
+  s.setQuickRefresh(QuickRefresh::Clear);
+  page[3] = 0x0F;
+  bus.clear();
+  s.display(bus, page.data(), nullptr, RefreshMode::Fast, true);
+  assert(count(bus, 0x00) == 1 && *lastData(bus, 0xE6) == Bytes({0x19}) && count(bus, 0x02) == 0 &&
+         ssd2677LastQuickFrames() == 0 && "Clear 0: re-init, OTP fast, rails held");
+  // A dark frame keeps the OTP waveform.
+  s.setQuickRefresh(QuickRefresh::Fast);
+  Bytes dark(48000, 0x00);
+  bus.clear();
+  s.display(bus, dark.data(), nullptr, RefreshMode::Fast, false);
+  assert(*lastData(bus, 0xE6) == Bytes({0x19}) && ssd2677LastQuickFrames() == 0);
+  s.setQuickRefresh(QuickRefresh::Off);
+  std::printf("Sticky SSD2677: probe, init, OTP latch, packing, row order, power, gray4, AA and quick refresh passed\n");
   return 0;
 }

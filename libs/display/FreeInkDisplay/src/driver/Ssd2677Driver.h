@@ -49,6 +49,15 @@ class Ssd2677Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void powerOffBetweenFrames(EpdBus& bus) override;
+  // Quick refresh on the Sticky only (see Ssd2677Driver.cpp); the Picco keeps its own refresh.
+  bool supportsQuickRefresh() const override;
+  void setQuickRefresh(QuickRefresh mode) override;
+  uint8_t quickFrames() const override;
+  bool setQuickFrames(uint8_t frames) override;
+  int16_t quickClearFrames() const override;
+  bool setQuickClearFrames(uint8_t frames) override;
+  uint16_t quickRateHz() const override;
+  bool nextQuickRate() override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
 
   // Overlay AA with the Picco's uploaded gray LUT on both boards. Sticky also
@@ -98,6 +107,7 @@ class Ssd2677Driver : public PanelDriver {
   bool _needsPowerOn = true;
   bool _needsInitialFull = true;
   uint8_t _latchedWaveform = 0;  // Sticky: OTP waveform code currently latched (0 = none)
+  uint16_t _quickLut = 0;        // Sticky: quick table uploaded (frames | rate << 8); 0 = none since init
   bool _grayPending = false;
   bool _grayMaskReady = false;
   bool _absoluteGray = false;  // the current gray pass began as a complete image
@@ -108,6 +118,8 @@ class Ssd2677Driver : public PanelDriver {
 };
 
 PanelDriver& ssd2677Driver();
+// Frames of the short table the last Sticky refresh ran (0 = an OTP waveform; MicroSlate's timing log).
+uint8_t ssd2677LastQuickFrames();
 
 // Net drive of pixel table 1..4 of a 535-byte LUT in frames, black positive.
 int ssd2677LutDose(const unsigned char* lut, unsigned table);
