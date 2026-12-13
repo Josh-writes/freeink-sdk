@@ -213,10 +213,14 @@ constexpr GrayBank kQualityBank = makeQualityBank();
 // absolute planes send dark gray as (DTM1, DTM2) = (0, 1), which selects 0x22.
 constexpr uint8_t kQualityLutReg[5] = {0x20, 0x21, 0x23, 0x22, 0x24};
 
-// Quick refresh (QuickRefresh.h): a short B/W waveform over the rows that changed, for typing. Tested on the ZHX
-// glass of the X4 Pro only (see quickGlassOk).
+// Quick refresh (QuickRefresh.h): a short B/W waveform over the rows that changed, for typing. Tuned on the ZHX glass
+// of the X4 Pro (quickGlassOk). Other UC8279 glass (X4 Classic, other X4 Pros) is untuned: Clear there is the panel's
+// own waveform with the rails held between frames, and Fast is the same short waveform at beta frame counts
+// (kQuickBetaFrames, the app's Fast 1/2/3: the ZHX Clear count down to its Fast). The X4 Classic leaves PLL alone, as
+// its stock firmware does, so its frames run at the panel's own rate.
 constexpr uint8_t kQuickFramesFast = 8;    // faint ghosts, "almost instant"
 constexpr uint8_t kQuickFramesClear = 14;  // very clean
+constexpr uint8_t kQuickBetaFrames[4] = {0, 14, 10, 8};   // untuned glass: Fast 1 (cleanest) .. Fast 3
 constexpr uint8_t kQuickPll = 0x0F;        // stock's own value for its text AA waveform; the B/W default is 0x0E
 struct QuickState {
   QuickRefresh mode = QuickRefresh::Off;
@@ -228,6 +232,15 @@ QuickState g_quick;
 bool quickGlassOk() {
   const uint8_t v = BoardConfig::ACTIVE.displayControllerVariant;
   return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro && v >= 0x67 && v <= 0x69;
+}
+
+bool quickBoard() {
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
+}
+
+// The short waveform runs for Fast, and for Clear on tuned glass only (untuned glass: Clear is the panel's own).
+bool quickShort() {
+  return g_quick.mode == QuickRefresh::Fast || (g_quick.mode == QuickRefresh::Clear && quickGlassOk());
 }
 
 uint8_t quickFrames() { return g_quick.mode == QuickRefresh::Clear ? kQuickFramesClear : g_quick.fastFrames; }
@@ -490,7 +503,7 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // the first frame after grayscale, not a mostly black frame).
   _pendingTyping = false;
   g_quick.stats.usedShort = false;
-  if (fast && g_quick.mode != QuickRefresh::Off && !paintDestination && !_redriveAfterGray && !_winActive && fb != nullptr &&
+  if (fast && quickShort() && !paintDestination && !_redriveAfterGray && !_winActive && fb != nullptr &&
       _typPrev != nullptr && !mostlyBlack(fb, _wb, _h)) {
     return typingRefresh(bus, fb);
   }
@@ -647,12 +660,18 @@ void Uc8279X4Driver::powerOffBetweenFrames(EpdBus& bus) {
   _isScreenOn = false;
 }
 
-bool Uc8279X4Driver::supportsQuickRefresh() const { return quickGlassOk(); }
+bool Uc8279X4Driver::supportsQuickRefresh() const { return quickBoard(); }
 
-uint8_t Uc8279X4Driver::quickFrames() const { return quickGlassOk() ? g_quick.fastFrames : 0; }
+bool Uc8279X4Driver::quickRefreshTuned() const { return quickGlassOk(); }
+
+uint8_t Uc8279X4Driver::quickBetaFrames(uint8_t level) const {
+  return quickBoard() && !quickGlassOk() && level >= 1 && level <= 3 ? kQuickBetaFrames[level] : 0;
+}
+
+uint8_t Uc8279X4Driver::quickFrames() const { return quickBoard() ? g_quick.fastFrames : 0; }
 
 bool Uc8279X4Driver::setQuickFrames(uint8_t frames) {
-  if (!quickGlassOk() || frames < 2 || frames > 30) return false;   // the LUT counts up to 63; 30 is past Clear
+  if (!quickBoard() || frames < 2 || frames > 30) return false;   // the LUT counts up to 63; 30 is past Clear
   g_quick.fastFrames = frames;   // the tables are written again before every quick frame
   return true;
 }
@@ -660,7 +679,7 @@ bool Uc8279X4Driver::setQuickFrames(uint8_t frames) {
 void Uc8279X4Driver::setQuickRefresh(QuickRefresh mode) {
   // Leaving quick refresh: the rails it held are released by the application's idle power-off, or by the next
   // stock refresh.
-  g_quick.mode = quickGlassOk() ? mode : QuickRefresh::Off;
+  g_quick.mode = quickBoard() ? mode : QuickRefresh::Off;
 }
 
 void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {

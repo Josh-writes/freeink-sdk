@@ -38,6 +38,30 @@ constexpr uint8_t CDI_INTERVAL = 0x07;  // CDI byte1, constant
 constexpr uint8_t PLL_40_HZ = 0x05;
 constexpr uint8_t PLL_50_HZ = 0x06;
 
+// Quick refresh (QuickRefresh.h) on the X4 Pro / X4 Classic UC8179. Untuned (no device test on this glass): Clear is
+// the panel's own partial with the rails held between frames; Fast is one phase of `frames` at PLL 0x0F (~5 ms a
+// frame) driving only changing pixels (KW 0x22 to white, WK 0x23 to black, as XType's X4 Pro "Type" table and the
+// E1001's one-phase Fast), then PLL back to 50 Hz for the panel's own waveforms. Beta levels 32/24/16 frames are
+// ~160/120/80 ms of drive (XType runs 12 there; the E1001's tuned Fast is 24). Mostly black frames keep the panel's own.
+constexpr uint8_t PLL_QUICK = 0x0F;
+constexpr uint8_t kQuickBetaFrames[4] = {0, 32, 24, 16};
+QuickRefresh g_quickMode = QuickRefresh::Off;
+uint8_t g_quickFrames = kQuickBetaFrames[2];   // set by the app for each beta level (setQuickFrames)
+
+bool quickBoard() {
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
+}
+
+bool mostlyBlack(const uint8_t* fb, uint16_t wb, uint16_t h) {
+  uint32_t black = 0, total = 0;
+  for (uint16_t y = 0; y < h; y += 4) {
+    const uint8_t* row = fb + static_cast<uint32_t>(y) * wb;
+    for (uint16_t x = 0; x < wb; x++) black += row[x] == 0x00;
+    total += wb;
+  }
+  return black * 2 > total;
+}
+
 // B/W-dependent grayscale (AA) waveform LUTs — stock's REAL grayscale set (the
 // short 2-frame LUTs FUN_4214ebd0 actually uploads @app1 DROM 0x3c5d8994..),
 // uploaded in custom-LUT mode (PSR REG=1). Unlike the full-gray packet, here
@@ -423,11 +447,79 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // A completed ordinary refresh supersedes any pending post-AA transition.
   _redriveAfterGray = false;
 
-  startBwRefresh(bus, fast);
+  const bool quick = fast && g_quickMode != QuickRefresh::Off && supportsQuickRefresh();
+  _pendingQuick = quick && g_quickMode == QuickRefresh::Fast && !paintDestination && fb != nullptr &&
+                  !mostlyBlack(fb, _wb, _h);
+  if (_pendingQuick) startQuickRefresh(bus);
+  else startBwRefresh(bus, fast);
   _pendingPartial = fast;
-  _pendingTurnOff = turnOff;
+  // Quick refresh holds the rails between typing frames; the app powers the panel down after an idle pause.
+  _pendingTurnOff = turnOff && !quick;
   _pendingRefresh = true;
   return true;
+}
+
+// The short register waveform over the whole panel (PTIN, no window), in the stock refresh's register order with
+// PSR REG=1 and the five tables (VCOM, WW, KW, WK, KK).
+void Uc8179Driver::startQuickRefresh(EpdBus& bus) {
+  bus.cmd(CMD_VCOM_DATA_INTERVAL);
+  bus.data(_cfg.cdiActive);
+  bus.data(CDI_INTERVAL);
+  bus.cmd(CMD_CCSET);
+  bus.data(_cfg.ccset);
+  bus.cmd(CMD_TSSET);
+  bus.data(_cfg.tssetFast);
+  bus.cmd(CMD_PANEL_SETTING);
+  bus.data(_cfg.psr0);  // REG=1: the tables below
+  bus.data(_cfg.psr1);
+  bus.cmd(CMD_PFS);
+  bus.data(_cfg.pfs);
+  bus.cmd(CMD_GATE_SCAN);
+  bus.data(_cfg.gateScan);
+  bus.cmd(CMD_PLL_CONTROL);
+  bus.data(PLL_QUICK);
+  const uint8_t select[5] = {0x00, 0x00, 0x80, 0x40, 0x00};
+  for (uint8_t t = 0; t < 5; t++) {
+    uint8_t lut[GRAY_LUT_LEN] = {};
+    lut[0] = select[t];
+    lut[1] = g_quickFrames;
+    lut[5] = 1;  // repeat once
+    bus.cmd(static_cast<uint8_t>(0x20 + t));
+    bus.data(lut, sizeof(lut));
+  }
+  if (!_isScreenOn) {
+    bus.cmd(CMD_POWER_ON);
+    bus.waitBusy(" 8179_quick_PON");
+    _isScreenOn = true;
+  }
+  bus.cmd(CMD_PARTIAL_IN);
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  {
+    const int8_t busyPin = bus.pins().busy;
+    const unsigned long t0 = millis();
+    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
+  }
+}
+
+bool Uc8179Driver::supportsQuickRefresh() const { return quickBoard(); }
+uint8_t Uc8179Driver::quickBetaFrames(uint8_t level) const {
+  return quickBoard() && level >= 1 && level <= 3 ? kQuickBetaFrames[level] : 0;
+}
+void Uc8179Driver::setQuickRefresh(QuickRefresh mode) { g_quickMode = quickBoard() ? mode : QuickRefresh::Off; }
+uint8_t Uc8179Driver::quickFrames() const { return quickBoard() ? g_quickFrames : 0; }
+bool Uc8179Driver::setQuickFrames(uint8_t frames) {
+  if (!quickBoard() || frames < 2 || frames > 63) return false;   // 6-bit phase length
+  g_quickFrames = frames;
+  return true;
+}
+uint16_t Uc8179Driver::quickRateHz() const { return quickBoard() ? 200 : 0; }
+
+void Uc8179Driver::powerOffBetweenFrames(EpdBus& bus) {
+  if (!_isScreenOn || _pendingRefresh) return;
+  bus.waitBusy(" 8179_idle_ready");
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8179_idle_POF");
+  _isScreenOn = false;
 }
 
 void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
@@ -479,6 +571,12 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   }
 
   bus.waitRefreshComplete(" 8179_DRF");
+  if (_pendingQuick) {
+    // The quick waveform ran at its own PLL: back to 50 Hz for the panel's own waveforms.
+    bus.cmd(CMD_PLL_CONTROL);
+    bus.data(PLL_50_HZ);
+    _pendingQuick = false;
+  }
   if (_pendingPartial) bus.cmd(CMD_PARTIAL_OUT);  // PTOUT closes the partial window
   // Restore the idle CDI (border) after the refresh, as the OEM does.
   bus.cmd(CMD_VCOM_DATA_INTERVAL);

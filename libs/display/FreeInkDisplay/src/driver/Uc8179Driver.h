@@ -75,6 +75,16 @@ class Uc8179Driver : public PanelDriver {
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   bool supportsAsyncDisplay() const override { return true; }
+  // Quick refresh on the X4 Pro / X4 Classic (beta levels only: no UC8179 X4 glass has been tuned; see
+  // Uc8179Driver.cpp). Clear is the panel's own partial with the rails held; Fast a short register waveform.
+  bool supportsQuickRefresh() const override;
+  bool quickRefreshTuned() const override { return false; }
+  uint8_t quickBetaFrames(uint8_t level) const override;
+  void setQuickRefresh(QuickRefresh mode) override;
+  uint8_t quickFrames() const override;
+  bool setQuickFrames(uint8_t frames) override;
+  uint16_t quickRateHz() const override;
+  void powerOffBetweenFrames(EpdBus& bus) override;
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
@@ -110,6 +120,7 @@ class Uc8179Driver : public PanelDriver {
   bool _readerRefresh = false;
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
+  void startQuickRefresh(EpdBus& bus);   // quick refresh Fast: the short register waveform (Uc8179Driver.cpp)
   void configureDirectGrayscale(EpdBus& bus);
   void restoreBwConfiguration(EpdBus& bus);
   // Stream a framebuffer into a RAM plane (ramCmd): reverse row order, use PSR
@@ -180,6 +191,7 @@ class Uc8179Driver : public PanelDriver {
   bool _pendingRefresh = false;
   bool _pendingTurnOff = false;
   bool _pendingPartial = false;  // this refresh used the PTIN/PTOUT partial path
+  bool _pendingQuick = false;    // this refresh ran the quick register waveform at its own PLL
 };
 
 PanelDriver& uc8179Driver();

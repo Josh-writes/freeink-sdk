@@ -56,7 +56,7 @@ constexpr uint8_t CMD_DEEP_SLEEP = 0x10;
 constexpr uint8_t DRIVER_OUTPUT_SCAN = 0x02;  // SM=1 interlaced, TB=0 (base)
 constexpr uint8_t SCAN_TB_FLIP = 0x01;        // OR into the scan byte for mirrorY
 
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
 // Quick refresh on the Sticky's SSD1677 (QuickRefresh; MicroSlate's T4-T10b device runs, 2026-12-06/07, panel ID
 // 00 AF 00 01 8D 09 0C E0 74 07). A short waveform drives only the pixels that change, with the panel's own (OTP)
 // voltages, and the rails stay up between frames (bare 0x0C) until the app calls powerOffBetweenFrames. Both RAM
@@ -66,6 +66,16 @@ constexpr uint8_t SCAN_TB_FLIP = 0x01;        // OR into the scan byte for mirro
 // frames, a lone key ~190 ms to idle (busy 143, push 28), light but manageable ghosting; 14 (145 ms) was too ghosty.
 // Clear 40 (~306 ms) and 30 (~220 ms) left none. Clear = the same waveform with more frames, 0 = the vendor partial
 // (stock, ~770 ms). The glass sets the limit: the X4 Pro's UC8279 glass is clean at 8 frames.
+// X4 Pro / X4 Classic units with an SSD1677 (the 4.26" GDEQ0426T82 glass) are untuned: Clear there is the vendor
+// partial (0xFC) with the rails held between frames, and Fast is the same short waveform at beta frame counts
+// (kX4BetaFrames, the app's Fast 1/2/3). Fastwave measured FR 0x88 at ~9.9 ms a frame on that glass, so 16/12/8
+// frames are ~160/120/80 ms of drive; XType runs 4 x 20 ms there. SPI stays at the board's clock.
+constexpr uint8_t kX4BetaFrames[4] = {0, 16, 12, 8};
+bool stickyBoard() { return BoardConfig::ACTIVE.board == BoardConfig::Board::Sticky; }
+bool x4Board() {
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro ||
+         BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Classic;
+}
 #ifndef FREEINK_STICKY_FAST_FRAMES
 #define FREEINK_STICKY_FAST_FRAMES 22
 #endif
@@ -73,7 +83,7 @@ constexpr uint8_t SCAN_TB_FLIP = 0x01;        // OR into the scan byte for mirro
 #define FREEINK_STICKY_CLEAR_FRAMES 40
 #endif
 QuickRefresh g_quickMode = QuickRefresh::Off;
-uint8_t g_quickFast = FREEINK_STICKY_FAST_FRAMES;     // setQuickFrames (test builds) changes it until restart
+uint8_t g_quickFast = FREEINK_STICKY_FAST_FRAMES;     // setQuickFrames (test builds; beta levels) changes it
 uint8_t g_quickClear = FREEINK_STICKY_CLEAR_FRAMES;   // setQuickClearFrames (test builds), 0 = the vendor partial
 uint8_t g_lastQuickFrames = 0;                        // ssd1677LastQuickFrames
 
@@ -94,10 +104,14 @@ void buildQuickLut(uint8_t lut[105], uint8_t frames) {
 
 }  // namespace
 
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
 uint8_t ssd1677LastQuickFrames() { return g_lastQuickFrames; }
 
-bool Ssd1677Driver::supportsQuickRefresh() const { return BoardConfig::ACTIVE.board == BoardConfig::Board::Sticky; }
+bool Ssd1677Driver::supportsQuickRefresh() const { return stickyBoard() || x4Board(); }
+bool Ssd1677Driver::quickRefreshTuned() const { return !x4Board(); }
+uint8_t Ssd1677Driver::quickBetaFrames(uint8_t level) const {
+  return x4Board() && level >= 1 && level <= 3 ? kX4BetaFrames[level] : 0;
+}
 void Ssd1677Driver::setQuickRefresh(QuickRefresh mode) { g_quickMode = mode; }   // read by the next frame
 uint8_t Ssd1677Driver::quickFrames() const { return supportsQuickRefresh() ? g_quickFast : 0; }
 bool Ssd1677Driver::setQuickFrames(uint8_t frames) {
@@ -105,15 +119,15 @@ bool Ssd1677Driver::setQuickFrames(uint8_t frames) {
   g_quickFast = frames;
   return true;
 }
-int16_t Ssd1677Driver::quickClearFrames() const { return supportsQuickRefresh() ? g_quickClear : -1; }
+int16_t Ssd1677Driver::quickClearFrames() const { return stickyBoard() ? g_quickClear : x4Board() ? 0 : -1; }
 bool Ssd1677Driver::setQuickClearFrames(uint8_t frames) {
-  if (!supportsQuickRefresh() || frames == 1 || frames > 120) return false;
+  if (!stickyBoard() || frames == 1 || frames > 120) return false;   // untuned X4 glass: Clear stays the vendor's
   g_quickClear = frames;
   return true;
 }
 // FR 0x88 runs about 5 ms a frame on the Sticky (T2: 8/12/16 frames 75/90/117 ms busy): reported as 200 Hz so the
-// tuning keys step by about 40 ms.
-uint16_t Ssd1677Driver::quickRateHz() const { return supportsQuickRefresh() ? 200 : 0; }
+// tuning keys step by about 40 ms. Fastwave measured ~9.9 ms on the X4's GDEQ0426T82 glass: 100 Hz there.
+uint16_t Ssd1677Driver::quickRateHz() const { return stickyBoard() ? 200 : x4Board() ? 100 : 0; }
 
 void Ssd1677Driver::quickRefresh(EpdBus& bus, uint8_t frames) {
   _pendingPowerOff = false;
@@ -978,11 +992,16 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     }
   }
 
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
   g_lastQuickFrames = 0;
+  if (g_quickMode != QuickRefresh::Off && mode == RefreshMode::Fast && supportsQuickRefresh()) {
+    // Quick refresh holds the rails between typing frames on the vendor waveform too (Clear on untuned glass, dark
+    // frames); the app powers the panel down after an idle pause (powerOffBetweenFrames).
+    turnOff = false;
+  }
   if (g_quickMode != QuickRefresh::Off && mode == RefreshMode::Fast && prev != nullptr && supportsQuickRefresh() &&
       !_customLutActive && !grayRecovery && !_readerRefresh) {
-    const uint8_t frames = g_quickMode == QuickRefresh::Fast ? g_quickFast : g_quickClear;
+    const uint8_t frames = g_quickMode == QuickRefresh::Fast ? g_quickFast : stickyBoard() ? g_quickClear : 0;
     // A mostly black frame (dark mode, dark pictures) keeps the vendor waveform: light-on-dark is what Fastwave found
     // short drives cannot finish, and it is untested here.
     uint32_t blackBytes = 0;
