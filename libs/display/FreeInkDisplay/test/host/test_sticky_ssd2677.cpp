@@ -302,7 +302,7 @@ int main(int argc, char** argv) {
   // clears the OTP latch, then each frame is data + refresh with the rails held, whatever turnOff says.
   s.begin(bus);
   s.display(bus, white.data(), nullptr, RefreshMode::Full, false);
-  assert(s.supportsQuickRefresh() && s.quickFrames() == 10 && s.quickClearFrames() == 0);
+  assert(s.supportsQuickRefresh() && s.quickFrames() == 7 && s.quickClearFrames() == 0);
   s.setQuickRefresh(QuickRefresh::Fast);
   assert(s.setQuickFrames(6));
   page[0] = 0x0F;

@@ -117,7 +117,7 @@ inline uint8_t lutCountByte(uint8_t n) {
 // init 0x08); test builds can step it (nextQuickRate). Hz labels follow the UC8179's PLL table: unverified here.
 QuickRefresh g_quickMode = QuickRefresh::Off;
 #ifndef FREEINK_STICKY2677_FAST_FRAMES
-#define FREEINK_STICKY2677_FAST_FRAMES 10   // mode3's own count; not yet tuned on the device
+#define FREEINK_STICKY2677_FAST_FRAMES 7    // device test 2026-12-13: 7 is the fewest with light ghosting (push ~220 ms)
 #endif
 #ifndef FREEINK_STICKY2677_CLEAR_FRAMES
 #define FREEINK_STICKY2677_CLEAR_FRAMES 0   // the OTP fast waveform; not yet tuned on the device
@@ -125,7 +125,7 @@ QuickRefresh g_quickMode = QuickRefresh::Off;
 uint8_t g_quickFast = FREEINK_STICKY2677_FAST_FRAMES;
 uint8_t g_quickClear = FREEINK_STICKY2677_CLEAR_FRAMES;
 constexpr uint8_t kRateCodes[] = {0x08, 0x0B, 0x0D, 0x0E, 0x0F};
-constexpr uint16_t kRateHz[] = {70, 100, 130, 150, 200};
+constexpr uint16_t kRateHz[] = {50, 100, 130, 150, 200};   // 0x08 measured ~20 ms a frame (2026-12-13); the rest unverified
 uint8_t g_rateIdx = 0;   // 0 = the Sticky init's own 0x08
 uint8_t g_lastQuickFrames = 0;   // ssd2677LastQuickFrames
 
@@ -160,7 +160,10 @@ int ssd2677LutDose(const unsigned char* lut, unsigned table) {
 }
 
 uint32_t Ssd2677Driver::spiHz() const {
-  return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 20000000;
+  if (BoardConfig::ACTIVE.displaySpiHz != 0) return BoardConfig::ACTIVE.displaySpiHz;
+  // The Sticky: 40 MHz, as its SSD1677 runs (quick refresh sends the 96,000-byte old+new burst before every frame).
+  if (isSticky()) return 40000000;
+  return 20000000;
 }
 
 PanelGeometry Ssd2677Driver::geometry() const {
