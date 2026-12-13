@@ -99,6 +99,16 @@ class Ssd1677Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void powerOffBetweenFrames(EpdBus& bus) override;
+#if FREEINK_DEVICE_STICKY
+  // Quick refresh on the Sticky's SSD1677 only (see Ssd1677Driver.cpp); other boards keep the driver's own refresh.
+  bool supportsQuickRefresh() const override;
+  void setQuickRefresh(QuickRefresh mode) override;
+  uint8_t quickFrames() const override;
+  bool setQuickFrames(uint8_t frames) override;
+  int16_t quickClearFrames() const override;
+  bool setQuickClearFrames(uint8_t frames) override;
+  uint16_t quickRateHz() const override;
+#endif
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   // Deferred refresh: displayStart() runs the full update (RAM writes,
@@ -171,6 +181,12 @@ class Ssd1677Driver : public PanelDriver {
   // when turnOff was requested and by deepSleep().
   void powerOffController(EpdBus& bus, uint16_t settleMs = 200);
   void displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff, bool async);
+#if FREEINK_DEVICE_STICKY
+  // The short waveform with the rails held (both RAM planes already written).
+  void quickRefresh(EpdBus& bus, uint8_t frames, bool turnOff);
+#endif
+  uint8_t _quickLoaded = 0;   // frames of the short waveform in the LUT register; 0 = another waveform
+  bool _otpAnalog = false;    // the voltage registers hold the panel's OTP values (a stock load since)
 
   const Ssd1677Config& _cfg;
 
@@ -219,6 +235,8 @@ const char* piccoPanelName();
 // Sticky panel probe (cached): true when the unit carries an SSD2677 instead of
 // the SSD1677 (CMD 0x70 answers 0x07).
 bool stickyHasSsd2677();
+// Frames of the short waveform the last refresh ran (0 = the vendor waveform; MicroSlate's timing log).
+uint8_t ssd1677LastQuickFrames();
 #endif
 
 }  // namespace freeink

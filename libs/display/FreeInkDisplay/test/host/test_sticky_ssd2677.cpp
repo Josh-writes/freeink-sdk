@@ -75,6 +75,49 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (originalPanel) {
+    // Quick refresh (QuickRefresh): both RAM planes whole before every frame (windowed RAM writes scrambled this
+    // controller), the short waveform with the rails held, the vendor partial for Clear 0 and for a dark frame.
+    auto& d = static_cast<Ssd1677Driver&>(ssd1677Driver());
+    assert(d.supportsQuickRefresh() && d.quickFrames() == 30 && d.quickClearFrames() == 40);
+    EpdBus bus;
+    d.begin(bus);
+    Bytes a(48000, 0xFF), b(a), c(a), e(a), dark(48000, 0x00);
+    b[1000] = 0x00;
+    c[2000] = 0x00;
+    e[3000] = 0x00;
+    d.display(bus, a.data(), nullptr, RefreshMode::Full, false);   // the vendor full: loads the OTP voltages
+    d.setQuickRefresh(QuickRefresh::Fast);
+    bus.clear();
+    assert(d.displayStart(bus, b.data(), a.data(), RefreshMode::Fast, false));
+    assert(*lastData(bus, 0x24) == b && *lastData(bus, 0x26) == a && "BW = new, RED = previous, both whole");
+    const Bytes* lut = lastData(bus, 0x32);
+    assert(lut && lut->size() == 105 && (*lut)[50] == 30 && (*lut)[51] == 1);
+    for (const auto& w : bus.writes) assert(!(w.command == 0x22 && w.bytes == Bytes({0xB0})) && "OTP already loaded");
+    assert(*lastData(bus, 0x22) == Bytes({0x0C}) && d._isScreenOn && ssd1677LastQuickFrames() == 30);
+    d.displayFinish(bus, b.data());
+    assert(d._isScreenOn && "rails held between quick frames");
+    bus.clear();
+    d.display(bus, c.data(), b.data(), RefreshMode::Fast, false);
+    assert(count(bus, 0x32) == 0 && count(bus, 0x22) == 1 && "same waveform, rails up: just the frame");
+    d.setQuickRefresh(QuickRefresh::Clear);
+    bus.clear();
+    d.display(bus, e.data(), c.data(), RefreshMode::Fast, false);
+    assert((*lastData(bus, 0x32))[50] == 40 && "Clear: more frames");
+    assert(d.setQuickClearFrames(0));
+    bus.clear();
+    d.display(bus, a.data(), e.data(), RefreshMode::Fast, false);
+    assert(count(bus, 0x32) == 0 && *lastData(bus, 0x22) == Bytes({0xFF}) && ssd1677LastQuickFrames() == 0);
+    d.setQuickRefresh(QuickRefresh::Fast);
+    bus.clear();
+    d.display(bus, b.data(), a.data(), RefreshMode::Fast, false);
+    assert(count(bus, 0x32) == 1 && "reloaded after the vendor partial");
+    for (const auto& w : bus.writes) assert(!(w.command == 0x22 && w.bytes == Bytes({0xB0})));
+    bus.clear();
+    d.display(bus, dark.data(), b.data(), RefreshMode::Fast, false);
+    assert(*lastData(bus, 0x22) == Bytes({0xFF}) && "a dark frame keeps the vendor waveform");
+    d.setQuickRefresh(QuickRefresh::Off);
+    assert(d.setQuickClearFrames(40) && !d.setQuickFrames(1) && !d.setQuickClearFrames(1));
+    std::puts("Sticky SSD1677: quick refresh passed");
     std::puts("Sticky SSD1677: detected controller identity passed");
     return 0;
   }

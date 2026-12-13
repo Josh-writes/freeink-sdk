@@ -56,7 +56,97 @@ constexpr uint8_t CMD_DEEP_SLEEP = 0x10;
 constexpr uint8_t DRIVER_OUTPUT_SCAN = 0x02;  // SM=1 interlaced, TB=0 (base)
 constexpr uint8_t SCAN_TB_FLIP = 0x01;        // OR into the scan byte for mirrorY
 
+#if FREEINK_DEVICE_STICKY
+// Quick refresh on the Sticky's SSD1677 (QuickRefresh; MicroSlate's T4-T10b device runs, 2026-12-06/07, panel ID
+// 00 AF 00 01 8D 09 0C E0 74 07). A short waveform drives only the pixels that change, with the panel's own (OTP)
+// voltages, and the rails stay up between frames (bare 0x0C) until the app calls powerOffBetweenFrames. Both RAM
+// planes are written whole before every refresh, BW = the new frame and RED = the previous one, as the stock path
+// does: every windowed RAM write on this controller (T3, T4, T10) made the text jump, smear or the menus scramble.
+// 30 frames (FR 0x88, about 5 ms each, ~180 ms busy) wrote "way faster, looks good, barely noticeable" ghosting (T5,
+// T9b key p50 460 ms vs ~1.1 s stock). Clear = the same waveform with more frames, 0 = the vendor partial (stock).
+#ifndef FREEINK_STICKY_FAST_FRAMES
+#define FREEINK_STICKY_FAST_FRAMES 30
+#endif
+#ifndef FREEINK_STICKY_CLEAR_FRAMES
+#define FREEINK_STICKY_CLEAR_FRAMES 40   // not yet tuned on the device
+#endif
+QuickRefresh g_quickMode = QuickRefresh::Off;
+uint8_t g_quickFast = FREEINK_STICKY_FAST_FRAMES;     // setQuickFrames (test builds) changes it until restart
+uint8_t g_quickClear = FREEINK_STICKY_CLEAR_FRAMES;   // setQuickClearFrames (test builds), 0 = the vendor partial
+uint8_t g_lastQuickFrames = 0;                        // ssd1677LastQuickFrames
+
+// The short waveform (0x32, 105 bytes; layout after Fastwave-Eink-Driver's SSD1677 builder,
+// github.com/bootdsc/Fastwave-Eink-Driver, Apache-2.0, Copyright 2026 Bootdsc). Group 0 only: LUT1 (RED 0 / BW 1)
+// to white and LUT2 (RED 1 / BW 0) to black for `frames`, then one frame at VSS; unchanged pixels and VCOM stay at
+// VSS / DC. Frame rate 0x88.
+void buildQuickLut(uint8_t lut[105], uint8_t frames) {
+  constexpr uint8_t VSH1 = 1, VSL = 2;
+  memset(lut, 0, 105);
+  lut[10] = VSL << 6;   // LUT1, group 0, phase A: to white
+  lut[20] = VSH1 << 6;  // LUT2, group 0, phase A: to black
+  lut[50] = frames;     // TP0A: drive
+  lut[51] = 1;          // TP0B: settle at VSS
+  memset(lut + 100, 0x88, 5);
+}
+#endif
+
 }  // namespace
+
+#if FREEINK_DEVICE_STICKY
+uint8_t ssd1677LastQuickFrames() { return g_lastQuickFrames; }
+
+bool Ssd1677Driver::supportsQuickRefresh() const { return BoardConfig::ACTIVE.board == BoardConfig::Board::Sticky; }
+void Ssd1677Driver::setQuickRefresh(QuickRefresh mode) { g_quickMode = mode; }   // read by the next frame
+uint8_t Ssd1677Driver::quickFrames() const { return supportsQuickRefresh() ? g_quickFast : 0; }
+bool Ssd1677Driver::setQuickFrames(uint8_t frames) {
+  if (!supportsQuickRefresh() || frames < 2 || frames > 120) return false;
+  g_quickFast = frames;
+  return true;
+}
+int16_t Ssd1677Driver::quickClearFrames() const { return supportsQuickRefresh() ? g_quickClear : -1; }
+bool Ssd1677Driver::setQuickClearFrames(uint8_t frames) {
+  if (!supportsQuickRefresh() || frames == 1 || frames > 120) return false;
+  g_quickClear = frames;
+  return true;
+}
+// FR 0x88 runs about 5 ms a frame on the Sticky (T2: 8/12/16 frames 75/90/117 ms busy): reported as 200 Hz so the
+// tuning keys step by about 40 ms.
+uint16_t Ssd1677Driver::quickRateHz() const { return supportsQuickRefresh() ? 200 : 0; }
+
+void Ssd1677Driver::quickRefresh(EpdBus& bus, uint8_t frames, bool turnOff) {
+  _pendingPowerOff = false;
+  powerOn(bus);  // blocking only for the first frame after a power-down
+  if (_quickLoaded != frames) {
+    if (!_otpAnalog) {
+      // The panel's own voltages come with its OTP waveform setting: load it, then replace only the waveform.
+      // Skipped when a stock refresh has just loaded it (T7: ~90 ms on the first quick frame).
+      bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
+      bus.data(0xB0);  // clock on, load temperature, load LUT from OTP
+      bus.cmd(CMD_MASTER_ACTIVATION);
+      bus.waitBusy(" quick OTP analog");
+      _otpAnalog = true;
+    }
+    uint8_t lut[105];
+    buildQuickLut(lut, frames);
+    bus.cmd(CMD_WRITE_LUT);
+    bus.data(lut, sizeof(lut));
+    _quickLoaded = frames;
+  }
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL1);
+  bus.data(CTRL1_NORMAL);
+  if (_cfg.writeSecondUpdateControlByte) bus.data(0x00);
+  if (_cfg.borderWaveformFast != 0) {
+    bus.cmd(CMD_BORDER_WAVEFORM);
+    bus.data(_cfg.borderWaveformFast);
+  }
+  // Display mode 2 with the loaded waveform, no temperature or OTP load, rails left up.
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
+  bus.data(0x0C);
+  bus.cmd(CMD_MASTER_ACTIVATION);
+  _isScreenOn = true;
+  _pendingPowerOff = turnOff;   // displayFinish powers down once the waveform is done
+}
+#endif
 
 const Ssd1677Config& ssd1677DefaultConfig() {
   // Xteink X4 / GDEQ0426T82 defaults. The stock X4 paths and the X4 Pro 7.4.4
@@ -432,6 +522,8 @@ void Ssd1677Driver::begin(EpdBus& bus) {
 
 void Ssd1677Driver::initController(EpdBus& bus) {
   _piccoAbsoluteRetained = false;
+  _quickLoaded = 0;
+  _otpAnalog = false;
   constexpr uint8_t TEMP_SENSOR_INTERNAL = 0x80;
 
   bus.cmd(CMD_SOFT_RESET);
@@ -579,6 +671,8 @@ void Ssd1677Driver::writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, u
 
 void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool async, bool grayRecovery) {
   _pendingPowerOff = false;
+  _quickLoaded = 0;     // every path below loads an OTP or a board waveform
+  _otpAnalog = false;
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
   const uint32_t dbgStart = millis();
   const char* dbgMode = (mode == RefreshMode::Full) ? "FULL" : (mode == RefreshMode::Half) ? "HALF" : "FAST";
@@ -666,6 +760,7 @@ void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool as
     bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
     bus.data(seqOverride);
     bus.cmd(CMD_MASTER_ACTIVATION);
+    _otpAnalog = (seqOverride & 0x10) != 0;   // loaded the OTP waveform and its voltages
     if (!async) bus.waitRefreshComplete("refresh");
     // Only sequences carrying the low two disable bits physically power down.
     // X4 Pro DU (0xFC) does not, so a turnOff request must run the documented
@@ -872,6 +967,34 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
       mode = RefreshMode::Half;
     }
   }
+
+#if FREEINK_DEVICE_STICKY
+  g_lastQuickFrames = 0;
+  if (g_quickMode != QuickRefresh::Off && mode == RefreshMode::Fast && prev != nullptr && supportsQuickRefresh() &&
+      !_customLutActive && !grayRecovery && !_readerRefresh) {
+    const uint8_t frames = g_quickMode == QuickRefresh::Fast ? g_quickFast : g_quickClear;
+    // A mostly black frame (dark mode, dark pictures) keeps the vendor waveform: light-on-dark is what Fastwave found
+    // short drives cannot finish, and it is untested here.
+    uint32_t blackBytes = 0;
+    for (uint32_t i = 0; i < _bufferSize; i += 8) blackBytes += fb[i] == 0x00;
+    if (frames > 0 && blackBytes * 2 <= _bufferSize / 8) {
+      setRamArea(bus, 0, 0, _w, _h);
+      writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
+      setRamArea(bus, 0, 0, _w, _h);
+      writeRam(bus, CMD_WRITE_RAM_RED, prev, _bufferSize);
+      quickRefresh(bus, frames, turnOff);
+      g_lastQuickFrames = frames;
+      if (!async) {
+        bus.waitRefreshComplete("quick refresh");
+        if (_pendingPowerOff) {
+          _pendingPowerOff = false;
+          powerOffController(bus);
+        }
+      }
+      return;
+    }
+  }
+#endif
 
   setRamArea(bus, 0, 0, _w, _h);
 
@@ -1087,6 +1210,8 @@ static int textDose(const unsigned char* lut, unsigned row) {
 
 void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
+  _quickLoaded = 0;
+  _otpAnalog = false;
   if (_textAa.active()) {
     if (!_textAa.compose()) { _textAa.invalidate(); _needsInitialFull = true; return; }
     powerOn(bus);
@@ -1287,6 +1412,8 @@ void Ssd1677Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
 }
 
 void Ssd1677Driver::setCustomLut(EpdBus& bus, bool enabled, const unsigned char* data) {
+  _quickLoaded = 0;
+  if (enabled) _otpAnalog = false;  // writes its own voltages
   if (!enabled) {
     _customLutActive = false;
     return;
@@ -1315,6 +1442,8 @@ void Ssd1677Driver::setCustomLut(EpdBus& bus, bool enabled, const unsigned char*
 }
 
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
+  _quickLoaded = 0;
+  _otpAnalog = false;
   _textAa.invalidate();
   // Stock parity (_powerOff): park the border at its init value so it is not left
   // driven with the full-refresh waveform through deep sleep, then power down
