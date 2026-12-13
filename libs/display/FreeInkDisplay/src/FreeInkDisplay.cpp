@@ -682,6 +682,12 @@ void FreeInkDisplay::setQuickRefresh(QuickRefresh mode) {
   if (_driver) _driver->setQuickRefresh(mode);
 }
 
+bool FreeInkDisplay::quickRefreshTuned() const { return _driver == nullptr || _driver->quickRefreshTuned(); }
+
+uint8_t FreeInkDisplay::quickBetaFrames(uint8_t level) const {
+  return _driver != nullptr ? _driver->quickBetaFrames(level) : 0;
+}
+
 uint8_t FreeInkDisplay::quickFrames() const { return _driver != nullptr ? _driver->quickFrames() : 0; }
 
 bool FreeInkDisplay::setQuickFrames(uint8_t frames) { return _driver != nullptr && _driver->setQuickFrames(frames); }

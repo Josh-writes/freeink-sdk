@@ -210,6 +210,8 @@ class FreeInkDisplay {
   // driver keeps its rails powered after a Fast refresh until powerOffBetweenFrames().
   bool supportsQuickRefresh() const;
   void setQuickRefresh(QuickRefresh mode);
+  bool quickRefreshTuned() const;                  // PanelDriver::quickRefreshTuned
+  uint8_t quickBetaFrames(uint8_t level) const;    // PanelDriver::quickBetaFrames (0 = no such level)
   uint8_t quickFrames() const;            // PanelDriver::quickFrames (0 = not tunable)
   bool setQuickFrames(uint8_t frames);    // test builds: the Fast waveform's frame count, until restart
   const char* quickShape() const;         // PanelDriver::quickShape (nullptr = no choice)

@@ -60,6 +60,11 @@ class PanelDriver {
   // frames while the mode is not Off; powerOffBetweenFrames() then releases them.
   virtual bool supportsQuickRefresh() const { return false; }
   virtual void setQuickRefresh(QuickRefresh mode) { (void)mode; }
+  // Whether the Fast waveform was tuned on this glass by a device test. Where it was not, an app offers Clear plus
+  // beta Fast levels 1..3: quickBetaFrames(level) is the Fast frame count for setQuickFrames (1 = most frames,
+  // cleanest; 3 = fewest), 0 = no such level. Beta levels only change frame counts, never voltages.
+  virtual bool quickRefreshTuned() const { return true; }
+  virtual uint8_t quickBetaFrames(uint8_t level) const { (void)level; return 0; }
   // Frames of the Fast quick waveform, for tuning on test builds (0 = this panel has no tunable one). setQuickFrames
   // takes effect on the next frame and is not kept across restarts; false when the count is out of range.
   virtual uint8_t quickFrames() const { return 0; }
