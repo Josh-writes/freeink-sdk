@@ -57,7 +57,6 @@ class Ssd2677Driver : public PanelDriver {
   int16_t quickClearFrames() const override;
   bool setQuickClearFrames(uint8_t frames) override;
   uint16_t quickRateHz() const override;
-  bool nextQuickRate() override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
 
   // Overlay AA with the Picco's uploaded gray LUT on both boards. Sticky also
@@ -107,7 +106,7 @@ class Ssd2677Driver : public PanelDriver {
   bool _needsPowerOn = true;
   bool _needsInitialFull = true;
   uint8_t _latchedWaveform = 0;  // Sticky: OTP waveform code currently latched (0 = none)
-  uint16_t _quickLut = 0;        // Sticky: quick table uploaded (frames | rate << 8); 0 = none since init
+  uint16_t _quickLut = 0;        // Sticky: quick table uploaded (its frames); 0 = none since init
   bool _grayPending = false;
   bool _grayMaskReady = false;
   bool _absoluteGray = false;  // the current gray pass began as a complete image

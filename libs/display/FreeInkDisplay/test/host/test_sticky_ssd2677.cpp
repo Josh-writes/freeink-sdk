@@ -321,12 +321,8 @@ int main(int argc, char** argv) {
   s.display(bus, page.data(), nullptr, RefreshMode::Fast, true);
   assert(count(bus, 0x00) == 0 && count(bus, 0x20) == 0 && count(bus, 0x04) == 0 && count(bus, 0x12) == 1 &&
          "next key: data and refresh only");
-  // The rate code (LUT header byte 6) goes out with the next table; Clear 0 is the OTP fast waveform, rails held.
-  assert(s.nextQuickRate() && s.quickRateHz() == 0x04 && s.quickFrames() == 6);
-  page[2] = 0x0F;
-  bus.clear();
-  s.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
-  assert(count(bus, 0x30) == 0 && count(bus, 0x20) == 1 && (*lastData(bus, 0x20))[6] == 0x04);
+  // Clear 0 is the OTP fast waveform with the rails held; there is no rate choice.
+  assert(!s.nextQuickRate() && s.quickRateHz() == 50);
   s.setQuickRefresh(QuickRefresh::Clear);
   assert(s.setQuickClearFrames(0));
   page[3] = 0x0F;
