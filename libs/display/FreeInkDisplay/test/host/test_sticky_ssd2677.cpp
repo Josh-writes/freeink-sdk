@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
     d.display(bus, a.data(), nullptr, RefreshMode::Full, false);   // the vendor full: loads the OTP voltages
     d.setQuickRefresh(QuickRefresh::Fast);
     bus.clear();
-    assert(d.displayStart(bus, b.data(), a.data(), RefreshMode::Fast, false));
+    assert(d.displayStart(bus, b.data(), a.data(), RefreshMode::Fast, true));   // turnOff: the rails stay up anyway
     assert(*lastData(bus, 0x24) == b && *lastData(bus, 0x26) == a && "BW = new, RED = previous, both whole");
     const Bytes* lut = lastData(bus, 0x32);
     assert(lut && lut->size() == 105 && (*lut)[50] == 30 && (*lut)[51] == 1);

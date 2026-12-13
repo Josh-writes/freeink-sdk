@@ -183,7 +183,7 @@ class Ssd1677Driver : public PanelDriver {
   void displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff, bool async);
 #if FREEINK_DEVICE_STICKY
   // The short waveform with the rails held (both RAM planes already written).
-  void quickRefresh(EpdBus& bus, uint8_t frames, bool turnOff);
+  void quickRefresh(EpdBus& bus, uint8_t frames);
 #endif
   uint8_t _quickLoaded = 0;   // frames of the short waveform in the LUT register; 0 = another waveform
   bool _otpAnalog = false;    // the voltage registers hold the panel's OTP values (a stock load since)

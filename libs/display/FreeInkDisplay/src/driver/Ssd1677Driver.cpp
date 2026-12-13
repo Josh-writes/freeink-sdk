@@ -113,7 +113,7 @@ bool Ssd1677Driver::setQuickClearFrames(uint8_t frames) {
 // tuning keys step by about 40 ms.
 uint16_t Ssd1677Driver::quickRateHz() const { return supportsQuickRefresh() ? 200 : 0; }
 
-void Ssd1677Driver::quickRefresh(EpdBus& bus, uint8_t frames, bool turnOff) {
+void Ssd1677Driver::quickRefresh(EpdBus& bus, uint8_t frames) {
   _pendingPowerOff = false;
   powerOn(bus);  // blocking only for the first frame after a power-down
   if (_quickLoaded != frames) {
@@ -144,7 +144,9 @@ void Ssd1677Driver::quickRefresh(EpdBus& bus, uint8_t frames, bool turnOff) {
   bus.data(0x0C);
   bus.cmd(CMD_MASTER_ACTIVATION);
   _isScreenOn = true;
-  _pendingPowerOff = turnOff;   // displayFinish powers down once the waveform is done
+  // A caller's turnOff is not honoured (MicroSlate asks for it on every refresh, setFadingFix): powering down costs
+  // ~200 ms of settle plus ~100 ms of power-on on the next key (2026-12-13, 3.0.6 first build: busy 300 ms at 14
+  // frames). The app powers the panel down after an idle pause (powerOffBetweenFrames), as on the other quick panels.
 }
 #endif
 
@@ -496,7 +498,13 @@ Ssd1677Driver::Ssd1677Driver(const Ssd1677Config& cfg)
 #endif
 
 uint32_t Ssd1677Driver::spiHz() const {
-  return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 20000000;
+  if (BoardConfig::ACTIVE.displaySpiHz != 0) return BoardConfig::ACTIVE.displaySpiHz;
+#if FREEINK_DEVICE_STICKY
+  // The Sticky's SSD1677 ran at 40 MHz through MicroSlate's T7-T10b runs (2026-12-06/07, days of use, SD on the same
+  // bus): a whole-plane write 47 -> 28 ms, and quick refresh writes both planes before every frame.
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::Sticky) return 40000000;
+#endif
+  return 20000000;
 }
 
 PanelGeometry Ssd1677Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }
@@ -982,14 +990,10 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
       writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
       setRamArea(bus, 0, 0, _w, _h);
       writeRam(bus, CMD_WRITE_RAM_RED, prev, _bufferSize);
-      quickRefresh(bus, frames, turnOff);
+      quickRefresh(bus, frames);
       g_lastQuickFrames = frames;
       if (!async) {
         bus.waitRefreshComplete("quick refresh");
-        if (_pendingPowerOff) {
-          _pendingPowerOff = false;
-          powerOffController(bus);
-        }
       }
       return;
     }
