@@ -310,7 +310,7 @@ int main(int argc, char** argv) {
   s.display(bus, page.data(), nullptr, RefreshMode::Fast, true);
   assert(count(bus, 0xE6) == 0 && count(bus, 0x00) == 1 && "init clears the OTP latch, no latch");
   lut = lastData(bus, 0x20);
-  assert(lut && lut->size() == 535);
+  assert(lut && lut->size() == 535 && (*lut)[6] == 0x08);
   Bytes mode3(lut_picco_se0400_mode3, lut_picco_se0400_mode3 + 535);
   for (unsigned t = 0; t < 5; ++t) assert(lutCount((*lut)[7 + t * 88 + 3]) == 6 && "drive frames in every table");
   for (size_t i = 0; i < 535; ++i)
@@ -321,12 +321,12 @@ int main(int argc, char** argv) {
   s.display(bus, page.data(), nullptr, RefreshMode::Fast, true);
   assert(count(bus, 0x00) == 0 && count(bus, 0x20) == 0 && count(bus, 0x04) == 0 && count(bus, 0x12) == 1 &&
          "next key: data and refresh only");
-  // The frame rate goes out with the next table; Clear 0 is the OTP fast waveform with the rails held.
-  assert(s.nextQuickRate() && s.quickRateHz() == 100);
+  // The rate code (LUT header byte 6) goes out with the next table; Clear 0 is the OTP fast waveform, rails held.
+  assert(s.nextQuickRate() && s.quickRateHz() == 0x04 && s.quickFrames() == 6);
   page[2] = 0x0F;
   bus.clear();
   s.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
-  assert(*lastData(bus, 0x30) == Bytes({0x0B}) && count(bus, 0x20) == 1);
+  assert(count(bus, 0x30) == 0 && count(bus, 0x20) == 1 && (*lastData(bus, 0x20))[6] == 0x04);
   s.setQuickRefresh(QuickRefresh::Clear);
   assert(s.setQuickClearFrames(0));
   page[3] = 0x0F;

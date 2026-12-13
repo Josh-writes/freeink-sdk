@@ -113,8 +113,10 @@ inline uint8_t lutCountByte(uint8_t n) {
 // on this Sticky: power on ~90 ms, OTP fast waveform 408 ms, power off ~150 ms, per key. Fast here is the Picco
 // SE0400NQW47's own mode3 table (one phase: changing pixels driven white or black, then one settle frame, factory
 // VCOM and levels) with its drive frames set, uploaded once while typing, rails held between frames. Clear: the same
-// table with more frames, or 0 = the OTP fast waveform with the rails held. The frame rate is register 0x30 (Sticky
-// init 0x08); test builds can step it (nextQuickRate). Hz labels follow the UC8179's PLL table: unverified here.
+// table with more frames, or 0 = the OTP fast waveform with the rails held. Frames run ~20 ms; register 0x30 does not
+// change that (device test 2026-12-13: 0x08..0x0F all ~20 ms). Experiment: the LUT header's last byte (0x08 in every
+// stock table) may be the frame rate; test builds step it (nextQuickRate) with the frames held, and quickRateHz
+// reports the code itself, so the push time per frame in the log measures each code.
 QuickRefresh g_quickMode = QuickRefresh::Off;
 #ifndef FREEINK_STICKY2677_FAST_FRAMES
 #define FREEINK_STICKY2677_FAST_FRAMES 7    // device test 2026-12-13: 7 is the fewest with light ghosting (push ~220 ms)
@@ -124,13 +126,13 @@ QuickRefresh g_quickMode = QuickRefresh::Off;
 #endif
 uint8_t g_quickFast = FREEINK_STICKY2677_FAST_FRAMES;
 uint8_t g_quickClear = FREEINK_STICKY2677_CLEAR_FRAMES;
-constexpr uint8_t kRateCodes[] = {0x08, 0x0B, 0x0D, 0x0E, 0x0F};
-constexpr uint16_t kRateHz[] = {50, 100, 130, 150, 200};   // 0x08 measured ~20 ms a frame (2026-12-13); the rest unverified
-uint8_t g_rateIdx = 0;   // 0 = the Sticky init's own 0x08
+constexpr uint8_t kRateCodes[] = {0x08, 0x04, 0x0C, 0x10, 0x18, 0x02, 0x20};   // LUT header byte 6; 0x08 = stock
+uint8_t g_rateIdx = 0;
 uint8_t g_lastQuickFrames = 0;   // ssd2677LastQuickFrames
 
 void buildQuickLut(uint8_t out[LUT_LEN], uint8_t frames) {
   memcpy(out, lut_picco_se0400_mode3, LUT_LEN);
+  out[6] = kRateCodes[g_rateIdx];
   const uint8_t stock = lutCountByte(10);
   for (unsigned t = 0; t < 6; ++t) {
     uint8_t& len = out[7 + t * 88 + 3];   // group 0, phase 0: the drive
@@ -188,18 +190,11 @@ bool Ssd2677Driver::setQuickClearFrames(uint8_t frames) {
   g_quickClear = frames;
   return true;
 }
-uint16_t Ssd2677Driver::quickRateHz() const { return isSticky() ? kRateHz[g_rateIdx] : 0; }
+uint16_t Ssd2677Driver::quickRateHz() const { return isSticky() ? kRateCodes[g_rateIdx] : 0; }
 bool Ssd2677Driver::nextQuickRate() {
   if (!isSticky()) return false;
-  const uint8_t next = static_cast<uint8_t>((g_rateIdx + 1) % (sizeof(kRateHz) / sizeof(kRateHz[0])));
-  auto rescale = [&](uint8_t n) {   // the same ink time at the new rate
-    const uint32_t f = (static_cast<uint32_t>(n) * kRateHz[next] + kRateHz[g_rateIdx] / 2) / kRateHz[g_rateIdx];
-    return static_cast<uint8_t>(f < 2 ? 2 : f > 63 ? 63 : f);
-  };
-  g_quickFast = rescale(g_quickFast);
-  if (g_quickClear) g_quickClear = rescale(g_quickClear);
-  g_rateIdx = next;
-  _quickLut = 0;   // rewrite the rate with the next table
+  g_rateIdx = static_cast<uint8_t>((g_rateIdx + 1) % sizeof(kRateCodes));
+  _quickLut = 0;   // rewrite the table with the next code
   return true;
 }
 
@@ -301,10 +296,6 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
       sendPacked(bus, _old, fb);
       const uint16_t key = static_cast<uint16_t>(frames | (g_rateIdx << 8));
       if (_quickLut != key) {
-        if (g_rateIdx != 0) {
-          bus.cmd(0x30);   // frame rate (initPanel writes the Sticky's own 0x08 back)
-          bus.data(kRateCodes[g_rateIdx]);
-        }
         uint8_t lut[LUT_LEN];
         buildQuickLut(lut, frames);
         bus.cmd(CMD_LUT);
