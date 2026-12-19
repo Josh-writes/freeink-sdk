@@ -92,7 +92,9 @@ class Ssd2677Driver : public PanelDriver {
   void initPanel(EpdBus& bus);
   void latchOtpWaveform(EpdBus& bus, uint8_t code);
   // exclusive: clear the high bit wherever the low bit is set.
-  void sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive = false);
+  void sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive = false, uint16_t rowFrom = 0,
+                  uint16_t rowTo = 0xFFFF);
+  void leaveWindow(EpdBus& bus);   // a windowed quick frame ran: reset + init so the next frame covers the panel
   bool ensureLsb();
   void powerOn(EpdBus& bus);
   void powerAndRefresh(EpdBus& bus, bool turnOff);
@@ -106,6 +108,7 @@ class Ssd2677Driver : public PanelDriver {
   bool _needsPowerOn = true;
   bool _needsInitialFull = true;
   uint8_t _latchedWaveform = 0;  // Sticky: OTP waveform code currently latched (0 = none)
+  bool _windowed = false;        // Sticky: the last quick frame set a partial window (test experiment)
   uint16_t _quickLut = 0;        // Sticky: quick table uploaded (its frames); 0 = none since init
   bool _grayPending = false;
   bool _grayMaskReady = false;
@@ -119,6 +122,11 @@ class Ssd2677Driver : public PanelDriver {
 PanelDriver& ssd2677Driver();
 // Frames of the short table the last Sticky refresh ran (0 = an OTP waveform; MicroSlate's timing log).
 uint8_t ssd2677LastQuickFrames();
+// Microseconds of the last quick frame: packing + sending the data, powering on, refresh command + BUSY wait.
+void ssd2677LastQuickUs(uint32_t& stream, uint32_t& power, uint32_t& wait);
+// Rows (of 480) the last quick frame sent; the row window is on (1) or off (0) (test key).
+uint16_t ssd2677LastQuickRows();
+uint8_t ssd2677NextWindowMode();
 
 // Net drive of pixel table 1..4 of a 535-byte LUT in frames, black positive.
 int ssd2677LutDose(const unsigned char* lut, unsigned table);

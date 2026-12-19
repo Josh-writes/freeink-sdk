@@ -116,10 +116,10 @@ inline uint8_t lutCountByte(uint8_t n) {
 // table with more frames, or 0 = the OTP fast waveform with the rails held. Frames run ~20 ms at the init's 0x30 = 0x08
 // (the factory's dynamic rate). Device tests 2026-12-13: 0x30 = 0x0B..0x0F and the LUT header's last byte (0x02..0x20)
 // left it at ~20 ms. SolarOS documents 0x30 = 1..5 as fixed 25/50/65/75/85 Hz (untried here; the same ink time takes
-// the same time, so not a speed-up on its own). Fast 7 ~199 ms a key, Clean 12 ~301 ms, at 40 MHz SPI.
+// the same time, so not a speed-up on its own). Fast 6 ~154 ms a frame (window on), Clean 12 ~301 ms, at 40 MHz SPI.
 QuickRefresh g_quickMode = QuickRefresh::Off;
 #ifndef FREEINK_STICKY2677_FAST_FRAMES
-#define FREEINK_STICKY2677_FAST_FRAMES 7    // device test 2026-12-13: 7 is the fewest with light ghosting
+#define FREEINK_STICKY2677_FAST_FRAMES 6    // device test 2026-12-17: 6 with the row window and the cell block cursor looks right (7 was 2026-12-13's)
 #endif
 #ifndef FREEINK_STICKY2677_CLEAR_FRAMES
 #define FREEINK_STICKY2677_CLEAR_FRAMES 12  // device test 2026-12-13: fewest with no ghosting (OTP fast ~480 ms)
@@ -127,6 +127,9 @@ QuickRefresh g_quickMode = QuickRefresh::Off;
 uint8_t g_quickFast = FREEINK_STICKY2677_FAST_FRAMES;
 uint8_t g_quickClear = FREEINK_STICKY2677_CLEAR_FRAMES;
 uint8_t g_lastQuickFrames = 0;   // ssd2677LastQuickFrames
+uint8_t g_windowMode = 1;   // 1 = a Fast frame sends only the rows that changed (0x83 window, y offset 0; device tested 2026-12-17); 0 off (test key)
+uint16_t g_lastRows = 0;
+uint32_t g_usStream = 0, g_usPower = 0, g_usWait = 0;   // ssd2677LastQuickUs: the last quick frame's phases
 
 void buildQuickLut(uint8_t out[LUT_LEN], uint8_t frames) {
   memcpy(out, lut_picco_se0400_mode3, LUT_LEN);
@@ -172,6 +175,16 @@ PanelGeometry Ssd2677Driver::geometry() const {
 }
 
 uint8_t ssd2677LastQuickFrames() { return g_lastQuickFrames; }
+uint16_t ssd2677LastQuickRows() { return g_lastRows; }
+uint8_t ssd2677NextWindowMode() {
+  g_windowMode = static_cast<uint8_t>((g_windowMode + 1) % 2);
+  return g_windowMode;
+}
+void ssd2677LastQuickUs(uint32_t& stream, uint32_t& power, uint32_t& wait) {
+  stream = g_usStream;
+  power = g_usPower;
+  wait = g_usWait;
+}
 
 bool Ssd2677Driver::supportsQuickRefresh() const { return isSticky(); }
 void Ssd2677Driver::setQuickRefresh(QuickRefresh mode) { g_quickMode = mode; }
@@ -284,7 +297,38 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     if (frames && blackBytes * 2 <= geometry().bufferSize / 8) {
       // A latched OTP waveform is cleared by reset + init before a RAM table runs (as for the AA pass).
       if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
-      sendPacked(bus, _old, fb);
+      const uint32_t t0 = micros();
+      // Window experiment: only the rows that changed since the last frame, when a test key switched it on.
+      uint16_t rowA = 0, rowB = 0xFFFF;
+      if (g_windowMode && g_quickMode == QuickRefresh::Fast) {   // Clean covers the whole panel
+        const uint16_t wb = geometry().widthBytes, h = geometry().height;
+        uint16_t first = h, last = 0;
+        for (uint16_t r = 0; r < h; ++r) {
+          if (memcmp(_old + static_cast<uint32_t>(r) * wb, fb + static_cast<uint32_t>(r) * wb, wb) != 0) {
+            if (first == h) first = r;
+            last = r;
+          }
+        }
+        if (first < h && static_cast<uint16_t>(last - first + 1) < h) {
+          rowA = static_cast<uint16_t>(h - 1 - last);   // the panel takes rows bottom-to-top
+          rowB = static_cast<uint16_t>(h - 1 - first);
+        }
+      }
+      if (rowB != 0xFFFF) {
+        const uint16_t ys = rowA, ye = rowB + 1;
+        const uint16_t xe = geometry().width - 1;
+        bus.cmd(0x83);
+        const uint8_t w[9] = {0x00, 0x00, static_cast<uint8_t>(xe >> 8), static_cast<uint8_t>(xe & 0xFF),
+                              static_cast<uint8_t>(ys >> 8), static_cast<uint8_t>(ys & 0xFF),
+                              static_cast<uint8_t>(ye >> 8), static_cast<uint8_t>(ye & 0xFF), 0x01};
+        bus.data(w, 9);
+        _windowed = true;
+        g_lastRows = static_cast<uint16_t>(rowB - rowA + 1);
+      } else {
+        leaveWindow(bus);
+        g_lastRows = geometry().height;
+      }
+      sendPacked(bus, _old, fb, false, rowA, rowB);
       const uint16_t key = frames;
       if (_quickLut != key) {
         uint8_t lut[LUT_LEN];
@@ -293,16 +337,22 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
         bus.data(lut, LUT_LEN);
         _quickLut = key;
       }
+      const uint32_t t1 = micros();
       powerOn(bus);   // blocking only for the first frame after a power-down or init
+      const uint32_t t2 = micros();
       bus.cmd(CMD_REFRESH);
       bus.data(0x00);
       bus.waitRefreshComplete("quick refresh");
+      g_usStream = t1 - t0;
+      g_usPower = t2 - t1;
+      g_usWait = micros() - t2;
       _latchedWaveform = LATCH_REINIT;   // the next OTP latch re-runs init
       g_lastQuickFrames = frames;
       memcpy(_old, fb, geometry().bufferSize);
       _needsInitialFull = false;
       return;
     }
+    leaveWindow(bus);
     latchOtpWaveform(bus, fast ? OTP_FAST_ROOM : OTP_FULL_ROOM);
     sendPacked(bus, fast ? _old : fb, fb);
     // Quick refresh holds the rails between fast frames whatever turnOff says (MicroSlate asks for it on every
@@ -361,8 +411,30 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   _needsInitialFull = false;
 }
 
-void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive) {
+void Ssd2677Driver::leaveWindow(EpdBus& bus) {
+  if (!_windowed) return;
+  _windowed = false;
+  initPanel(bus);   // reset drops the window; the next frame covers the whole panel
+}
+
+// 8 pixels of old + new as 16 bits: the old byte's bits on the odd positions, the new byte's on the even ones.
+static uint16_t g_spread8[256];
+static bool g_spread8Ready = false;
+static void buildSpread8() {
+  for (int b = 0; b < 256; ++b) {
+    uint16_t v = 0;
+    for (int i = 0; i < 8; ++i)
+      if (b & (0x80 >> i)) v |= static_cast<uint16_t>(1u << (14 - 2 * i));   // bit 7 -> bit 14 ... bit 0 -> bit 0
+    g_spread8[b] = v;
+  }
+  g_spread8Ready = true;
+}
+
+void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive, uint16_t rowFrom,
+                               uint16_t rowTo) {
   const PanelGeometry g = geometry();
+  if (!g_spread8Ready) buildSpread8();
+  if (rowTo >= g.height) rowTo = static_cast<uint16_t>(g.height - 1);
   static uint8_t chunk[1024];
   // The Sticky panel scans rows bottom-to-top relative to the framebuffer
   // (stock mirrors in software); the Picco takes them in order.
@@ -370,13 +442,15 @@ void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo
   bus.cmd(CMD_DATA);
   auto txn = bus.beginTxn();
   uint16_t n = 0;
-  for (uint16_t r = 0; r < g.height; ++r) {
+  for (uint16_t r = rowFrom; r <= rowTo; ++r) {
     const uint32_t row = static_cast<uint32_t>(reversed ? g.height - 1 - r : r) * g.widthBytes;
     for (uint16_t xb = 0; xb < g.widthBytes; ++xb) {
       // A null plane is all white (0xFF), stock's begin-time seed.
       const uint8_t low = lo ? lo[row + xb] : 0xFF;
       const uint8_t high = hi ? hi[row + xb] : 0xFF;
-      packPixels(exclusive ? static_cast<uint8_t>(high & ~low) : high, low, &chunk[n]);
+      const uint16_t v = static_cast<uint16_t>((g_spread8[exclusive ? static_cast<uint8_t>(high & ~low) : high] << 1) | g_spread8[low]);
+      chunk[n] = static_cast<uint8_t>(v >> 8);
+      chunk[n + 1] = static_cast<uint8_t>(v);
       n += 2;
       if (n == sizeof(chunk)) {
         txn.writeBytes(chunk, n);
@@ -434,6 +508,7 @@ void Ssd2677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 
 void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                    bool turnOff) {
+  leaveWindow(bus);
   _imageRetained = false;
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     // The page is presented by displayGray; only a clean needs its own refresh.
@@ -499,6 +574,7 @@ void Ssd2677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
 
 void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
+  leaveWindow(bus);
   (void)lut;
   (void)factoryMode;
   if (_textAa.active()) {
@@ -566,6 +642,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
 #if FREEINK_DEVICE_PICCO
 bool Ssd2677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
                                                     uint16_t w, uint16_t h) {
+  leaveWindow(bus);
   const PanelGeometry g = geometry();
   if (!_imageRetained || !w || !h || x >= g.width || y >= g.height || w > g.width - x || h > g.height - y)
     return false;
